@@ -1,7 +1,7 @@
 %add_debuginfo_skiplist %_bindir/*
 
 Name:           imageresizej
-Version:        0.3.3
+Version:        0.3.4
 Release:        alt1
 Summary:        Fast batch image resizer and converter
 License:        MIT
@@ -42,6 +42,9 @@ update-desktop-database -q /usr/share/applications &>/dev/null || :
 %_datadir/kio/servicemenus/imageresizej.desktop
 
 %changelog
+* Sun Nov 29 2026 Vladimir Piskov <1oblivka@mail.ru> 0.3.4-alt1
+- Sync version with Windows 11 classic context menu fix
+
 * Mon Nov 23 2026 Vladimir Piskov <1oblivka@mail.ru> 0.3.3-alt1
 - Add .deb and .tar.xz Linux packaging scripts and CI workflow
 - Add .jfif, .jpe, and .hif context menu associations on Windows

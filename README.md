@@ -2,7 +2,7 @@
 
 Быстрая нативная утилита на **Rust** для пакетного сжатия, изменения размера и конвертации изображений прямо из контекстного меню файлового менеджера.
 
-![Version](https://img.shields.io/badge/version-0.3.3-orange)
+![Version](https://img.shields.io/badge/version-0.3.4-orange)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20%7C%20Linux-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -28,7 +28,7 @@
 
 ### Windows 10 / Windows 11 (x64)
 
-1. Скачайте `ImageResizerJ_Setup_0.3.3.exe` со страницы релизов.
+1. Скачайте `ImageResizerJ_Setup_0.3.4.exe` со страницы релизов.
 2. Запустите установщик — он установит приложение, зарегистрирует пункт контекстного меню Проводника и добавит ярлык настроек в меню «Пуск».
 
 ### Альт Образование 11.2 / Альт Рабочая станция K (x86_64, KDE Plasma 6)
@@ -37,7 +37,7 @@
 
 ```bash
 su -
-apt-get install -y /путь/к/imageresizej-0.3.3-alt1.x86_64.rpm
+apt-get install -y /путь/к/imageresizej-0.3.4-alt1.x86_64.rpm
 ```
 
 ### Debian 13 (Trixie) / Ubuntu 24.04+ (x64, KDE Plasma)
@@ -45,7 +45,7 @@ apt-get install -y /путь/к/imageresizej-0.3.3-alt1.x86_64.rpm
 Скачайте `.deb`-пакет и установите через `apt` (системные библиотеки `libheif`, плагины HEIC/AVIF и `webkit2gtk` подтянутся автоматически):
 
 ```bash
-sudo apt install ./imageresizej_0.3.3_amd64.deb
+sudo apt install ./imageresizej_0.3.4_amd64.deb
 ```
 
 ### Универсальный архив для Linux (x86_64, KDE Plasma)
@@ -53,8 +53,8 @@ sudo apt install ./imageresizej_0.3.3_amd64.deb
 Подходит для систем с совместимыми системными библиотеками (`glibc`, `libheif`, `webkit2gtk-4.1`):
 
 ```bash
-tar -xf imageresizej-0.3.3-linux-x86_64.tar.xz
-cd imageresizej-0.3.3-linux-x86_64
+tar -xf imageresizej-0.3.4-linux-x86_64.tar.xz
+cd imageresizej-0.3.4-linux-x86_64
 ./install.sh        # установка для текущего пользователя (~/.local)
 # или sudo ./install.sh для установки в /usr/local
 ```
