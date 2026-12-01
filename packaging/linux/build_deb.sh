@@ -16,6 +16,7 @@ OUT_DEB="$ROOT/dist/imageresizej_${VERSION}_${ARCH}.deb"
 
 cd "$ROOT"
 cargo build --release -p resizer-worker -p resizer-ui
+PDFIUM_SO="$(bash "$ROOT/packaging/linux/fetch_pdfium.sh")"
 
 rm -rf "$STAGE_DIR"
 mkdir -p "$PKG_DIR/DEBIAN"
@@ -24,6 +25,8 @@ install -Dm0755 "$TARGET_DIR/release/imageresizej" \
     "$PKG_DIR/usr/bin/imageresizej"
 install -Dm0755 "$TARGET_DIR/release/resizer-worker" \
     "$PKG_DIR/usr/bin/resizer-worker"
+install -Dm0644 "$PDFIUM_SO" \
+    "$PKG_DIR/usr/lib/imageresizej/libpdfium.so"
 install -Dm0644 "$ROOT/assets/imageresizej.svg" \
     "$PKG_DIR/usr/share/icons/hicolor/scalable/apps/imageresizej.svg"
 install -Dm0644 "$ROOT/packaging/linux/imageresizej.desktop" \
@@ -47,7 +50,7 @@ Depends: libc6, libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0, libheif1, libhe
 Homepage: https://github.com/janzimi/imageresizej
 Description: Fast batch image resizer and converter
  ImageResizerJ is a fast desktop utility for batch resizing and converting
- images (JPG, PNG, WebP, AVIF, HEIC) with KDE Dolphin context menu integration.
+ images (JPG, PNG, WebP, AVIF, HEIC) and PDF pages with KDE Dolphin context menu integration.
 EOF
 
 for hook in postinst postrm; do

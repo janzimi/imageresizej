@@ -101,6 +101,8 @@ pub struct AppConfig {
     pub no_upscale: bool,
     pub quality: u8,
     pub delete_originals: bool,
+    pub pdf_multipage_folder: bool,
+    pub delete_pdf_originals: bool,
     pub theme: ThemeMode,
     pub language: LanguageMode,
     pub show_notifications: bool,
@@ -115,6 +117,8 @@ impl Default for AppConfig {
             no_upscale: true,
             quality: 90,
             delete_originals: true,
+            pdf_multipage_folder: true,
+            delete_pdf_originals: false,
             theme: ThemeMode::System,
             language: LanguageMode::Auto,
             show_notifications: true,
@@ -336,5 +340,7 @@ mod tests {
         assert_eq!(cfg.quality, 90);
         assert!(cfg.no_upscale);
         assert!(cfg.delete_originals);
+        assert!(cfg.pdf_multipage_folder);
+        assert!(!cfg.delete_pdf_originals);
     }
 }

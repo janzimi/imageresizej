@@ -17,6 +17,7 @@ OUT_TAR="$ROOT/dist/${PKG_NAME}.tar.xz"
 
 cd "$ROOT"
 cargo build --release -p resizer-worker -p resizer-ui
+PDFIUM_SO="$(bash "$ROOT/packaging/linux/fetch_pdfium.sh")"
 
 rm -rf "$STAGE_DIR"
 mkdir -p "$PKG_DIR"
@@ -25,6 +26,8 @@ install -Dm0755 "$TARGET_DIR/release/imageresizej" \
     "$PKG_DIR/bin/imageresizej"
 install -Dm0755 "$TARGET_DIR/release/resizer-worker" \
     "$PKG_DIR/bin/resizer-worker"
+install -Dm0644 "$PDFIUM_SO" \
+    "$PKG_DIR/lib/imageresizej/libpdfium.so"
 install -Dm0644 "$ROOT/assets/imageresizej.svg" \
     "$PKG_DIR/share/icons/hicolor/scalable/apps/imageresizej.svg"
 install -Dm0644 "$ROOT/packaging/linux/imageresizej.desktop" \
@@ -50,6 +53,8 @@ install -Dm0755 "$SCRIPT_DIR/bin/imageresizej" \
     "$PREFIX/bin/imageresizej"
 install -Dm0755 "$SCRIPT_DIR/bin/resizer-worker" \
     "$PREFIX/bin/resizer-worker"
+install -Dm0644 "$SCRIPT_DIR/lib/imageresizej/libpdfium.so" \
+    "$PREFIX/lib/imageresizej/libpdfium.so"
 install -Dm0644 "$SCRIPT_DIR/share/icons/hicolor/scalable/apps/imageresizej.svg" \
     "$PREFIX/share/icons/hicolor/scalable/apps/imageresizej.svg"
 
@@ -96,9 +101,11 @@ fi
 rm -f \
     "$PREFIX/bin/imageresizej" \
     "$PREFIX/bin/resizer-worker" \
+    "$PREFIX/lib/imageresizej/libpdfium.so" \
     "$PREFIX/share/icons/hicolor/scalable/apps/imageresizej.svg" \
     "$PREFIX/share/applications/imageresizej.desktop" \
     "$PREFIX/share/kio/servicemenus/imageresizej.desktop"
+rmdir "$PREFIX/lib/imageresizej" 2>/dev/null || true
 
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f -t "$PREFIX/share/icons/hicolor" >/dev/null 2>&1 || true

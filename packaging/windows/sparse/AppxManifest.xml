@@ -85,6 +85,9 @@
             <desktop5:ItemType Type=".tiff">
               <desktop5:Verb Id="ImageResizerJ" Clsid="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A50" />
             </desktop5:ItemType>
+            <desktop5:ItemType Type=".pdf">
+              <desktop5:Verb Id="ImageResizerJ" Clsid="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A50" />
+            </desktop5:ItemType>
           </desktop4:FileExplorerContextMenus>
         </desktop4:Extension>
 

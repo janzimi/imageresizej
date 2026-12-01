@@ -108,10 +108,41 @@ if (-not (Test-Path $PfxPath)) {
     }
 }
 
+$PdfiumCacheDir = Join-Path $TargetDir "pdfium\win-x64"
+$PdfiumDll = if ($env:IMAGERESIZEJ_PDFIUM_DLL) {
+    $env:IMAGERESIZEJ_PDFIUM_DLL
+} else {
+    Join-Path $PdfiumCacheDir "pdfium.dll"
+}
+
+if (-not (Test-Path $PdfiumDll)) {
+    if ($env:IMAGERESIZEJ_PDFIUM_DLL) {
+        throw "PDFium DLL not found at IMAGERESIZEJ_PDFIUM_DLL: $PdfiumDll"
+    }
+    $PdfiumUrl = "https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-win-x64.tgz"
+    Write-Host "Downloading pdfium-win-x64.tgz..." -ForegroundColor Cyan
+    New-Item -ItemType Directory -Force $PdfiumCacheDir | Out-Null
+    $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("imageresizej_pdfium_" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Force $tmpDir | Out-Null
+    try {
+        $archive = Join-Path $tmpDir "pdfium-win-x64.tgz"
+        & curl.exe -fsSL -o $archive $PdfiumUrl
+        if ($LASTEXITCODE -ne 0) { throw "Failed to download $PdfiumUrl" }
+        & tar.exe -xzf $archive -C $tmpDir
+        if ($LASTEXITCODE -ne 0) { throw "Failed to extract $archive" }
+        $found = Get-ChildItem -Path $tmpDir -Filter "pdfium.dll" -Recurse | Select-Object -First 1
+        if (-not $found) { throw "pdfium.dll not found inside archive" }
+        Copy-Item $found.FullName $PdfiumDll -Force
+    } finally {
+        Remove-Item $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 New-Item -ItemType Directory -Force $StageDir | Out-Null
 Copy-Item "$ReleaseDir\imageresizej.exe" $StageDir -Force
 Copy-Item "$ReleaseDir\resizer-worker.exe" $StageDir -Force
 Copy-Item "$ReleaseDir\resizer_win_shell.dll" $StageDir -Force
+Copy-Item $PdfiumDll "$StageDir\pdfium.dll" -Force
 
 $pfxCert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($PfxPath, $CertPass)
 try {

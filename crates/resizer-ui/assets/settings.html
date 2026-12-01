@@ -488,6 +488,33 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.14); }
       </section>
 
       <section class="group">
+        <h2 class="group-title" data-i18n="groupPdf"></h2>
+        <div class="card">
+          <div class="row">
+            <div class="row-text">
+              <span class="row-title" data-i18n="pdfFolderTitle"></span>
+              <span class="row-caption" data-i18n="pdfFolderCaption"></span>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="pdf-multipage-folder" />
+              <span class="track"><span class="thumb"></span></span>
+            </label>
+          </div>
+
+          <div class="row">
+            <div class="row-text">
+              <span class="row-title" data-i18n="deletePdfTitle"></span>
+              <span class="row-caption" data-i18n="deletePdfCaption"></span>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="delete-pdf-originals" />
+              <span class="track"><span class="thumb"></span></span>
+            </label>
+          </div>
+        </div>
+      </section>
+
+      <section class="group">
         <h2 class="group-title" data-i18n="groupInterface"></h2>
         <div class="card">
           <div class="row">
@@ -541,6 +568,8 @@ const STATE = __INITIAL_STATE__;
 const config = STATE.config;
 if (!config.language) config.language = "auto";
 config.hint_dismissed = Boolean(config.hint_dismissed);
+config.pdf_multipage_folder = config.pdf_multipage_folder !== false;
+config.delete_pdf_originals = Boolean(config.delete_pdf_originals);
 
 const I18N = {
   ru: {
@@ -548,7 +577,7 @@ const I18N = {
     minimize: "Свернуть",
     close: "Закрыть",
     hintTitle: "Как пользоваться",
-    hintBody: "Нажмите ПКМ по одному или нескольким фото в проводнике → «Сжать с ImageResizerJ».",
+    hintBody: "Нажмите ПКМ по фото или PDF в проводнике → «Сжать с ImageResizerJ».",
     hintDismiss: "Скрыть подсказку",
     groupFormat: "Формат и качество",
     outputFormat: "Формат сохранения",
@@ -560,6 +589,11 @@ const I18N = {
     noUpscaleCaption: "Пропускать ресайз, если фото уже́ заданной ширины",
     deleteOrigTitle: "Удалять оригиналы",
     deleteOrigCaption: "Если выключено — сохраняется копия рядом",
+    groupPdf: "PDF-документы",
+    pdfFolderTitle: "Многостраничный PDF в папку",
+    pdfFolderCaption: "Если выключено — страницы сохраняются рядом с файлом",
+    deletePdfTitle: "Удалять исходные PDF",
+    deletePdfCaption: "Удалять документ после сохранения всех страниц",
     groupInterface: "Интерфейс",
     notifTitle: "Уведомления о завершении",
     notifCaption: "Всплывающая карточка в правом нижнем углу",
@@ -581,7 +615,7 @@ const I18N = {
     minimize: "Minimize",
     close: "Close",
     hintTitle: "How to use",
-    hintBody: "Right-click one or more images in your file manager → \"Compress with ImageResizerJ\".",
+    hintBody: "Right-click images or PDFs in your file manager → \"Compress with ImageResizerJ\".",
     hintDismiss: "Hide tip",
     groupFormat: "Format & Quality",
     outputFormat: "Output format",
@@ -593,6 +627,11 @@ const I18N = {
     noUpscaleCaption: "Skip resize if image is narrower than target",
     deleteOrigTitle: "Delete originals",
     deleteOrigCaption: "When off, saves a copy alongside",
+    groupPdf: "PDF Documents",
+    pdfFolderTitle: "Multi-page PDF into folder",
+    pdfFolderCaption: "When off, saves pages alongside the PDF",
+    deletePdfTitle: "Delete original PDFs",
+    deletePdfCaption: "Remove document after saving all pages",
     groupInterface: "Interface",
     notifTitle: "Completion notifications",
     notifCaption: "Popup card in the bottom-right corner",
@@ -628,6 +667,8 @@ const qualityVal = document.getElementById("quality-val");
 const widthInput = document.getElementById("width-input");
 const noUpscale = document.getElementById("no-upscale");
 const deleteOrig = document.getElementById("delete-originals");
+const pdfMultipageFolder = document.getElementById("pdf-multipage-folder");
+const deletePdfOrig = document.getElementById("delete-pdf-originals");
 const showNotif = document.getElementById("show-notifications");
 const toastEl = document.getElementById("toast");
 
@@ -743,6 +784,8 @@ function applyUI() {
   widthInput.value = config.target_width;
   noUpscale.checked = config.no_upscale;
   deleteOrig.checked = config.delete_originals;
+  pdfMultipageFolder.checked = config.pdf_multipage_folder;
+  deletePdfOrig.checked = config.delete_pdf_originals;
   showNotif.checked = config.show_notifications;
   updateQualitySlider();
 }
@@ -791,6 +834,8 @@ widthInput.addEventListener("change", () => setWidth(Number(widthInput.value)));
 
 noUpscale.addEventListener("change", () => { config.no_upscale = noUpscale.checked; saveConfig(); });
 deleteOrig.addEventListener("change", () => { config.delete_originals = deleteOrig.checked; saveConfig(); });
+pdfMultipageFolder.addEventListener("change", () => { config.pdf_multipage_folder = pdfMultipageFolder.checked; saveConfig(); });
+deletePdfOrig.addEventListener("change", () => { config.delete_pdf_originals = deletePdfOrig.checked; saveConfig(); });
 showNotif.addEventListener("change", () => { config.show_notifications = showNotif.checked; saveConfig(); });
 
 applyUI();

@@ -1,4 +1,7 @@
 %add_debuginfo_skiplist %_bindir/*
+%add_debuginfo_skiplist %_libdir/imageresizej/*
+%add_verify_elf_skiplist %_libdir/imageresizej/*
+%add_findprov_skiplist %_libdir/imageresizej/*
 
 Name:           imageresizej
 Version:        0.3.4
@@ -9,16 +12,19 @@ Group:          Graphics
 ExclusiveArch:  x86_64
 
 %{!?target_dir:%define target_dir %{proj_root}/target}
+%{!?pdfium_so:%define pdfium_so %{target_dir}/pdfium/linux-x64/libpdfium.so}
 
 %description
 ImageResizerJ is a fast desktop utility for batch resizing and converting
-images (JPG, PNG, WebP, AVIF, HEIC) with KDE Dolphin context menu integration.
+images (JPG, PNG, WebP, AVIF, HEIC) and PDF pages with KDE Dolphin context menu integration.
 
 %install
 install -Dm0755 "%{target_dir}/release/imageresizej" \
     "%buildroot%_bindir/imageresizej"
 install -Dm0755 "%{target_dir}/release/resizer-worker" \
     "%buildroot%_bindir/resizer-worker"
+install -Dm0644 "%{pdfium_so}" \
+    "%buildroot%_libdir/imageresizej/libpdfium.so"
 install -Dm0644 "%{proj_root}/assets/imageresizej.svg" \
     "%buildroot%_datadir/icons/hicolor/scalable/apps/imageresizej.svg"
 install -Dm0644 "%{proj_root}/packaging/linux/imageresizej.desktop" \
@@ -39,6 +45,8 @@ update-desktop-database -q /usr/share/applications &>/dev/null || :
 %files
 %_bindir/imageresizej
 %_bindir/resizer-worker
+%dir %_libdir/imageresizej
+%_libdir/imageresizej/libpdfium.so
 %_datadir/icons/hicolor/scalable/apps/imageresizej.svg
 %_datadir/applications/imageresizej.desktop
 %_datadir/kio/servicemenus/imageresizej.desktop

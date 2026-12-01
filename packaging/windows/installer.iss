@@ -48,6 +48,7 @@ russian.LaunchSettings=Открыть настройки ImageResizerJ
 Source: "{#StageDir}\imageresizej.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace
 Source: "{#StageDir}\resizer-worker.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace
 Source: "{#StageDir}\resizer_win_shell.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "{#StageDir}\pdfium.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace
 Source: "{#StageDir}\ImageResizerJ.msix"; DestDir: "{app}"; Flags: ignoreversion; Check: IsWindows11
 Source: "{#StageDir}\ImageResizerJ.cer"; DestDir: "{app}"; Flags: ignoreversion; Check: IsWindows11
 
@@ -111,6 +112,10 @@ Root: HKLM; Subkey: "SOFTWARE\Classes\SystemFileAssociations\.tiff\shell\ImageRe
 Root: HKLM; Subkey: "SOFTWARE\Classes\SystemFileAssociations\.tiff\shell\ImageResizerJ"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Player"; Check: IsWindows10OrOlder
 Root: HKLM; Subkey: "SOFTWARE\Classes\SystemFileAssociations\.tiff\shell\ImageResizerJ"; ValueType: string; ValueName: "CommandStateSync"; ValueData: ""; Check: IsWindows10OrOlder
 
+Root: HKLM; Subkey: "SOFTWARE\Classes\SystemFileAssociations\.pdf\shell\ImageResizerJ"; ValueType: string; ValueName: "ExplorerCommandHandler"; ValueData: "{{#Clsid}"; Flags: uninsdeletekey; Check: IsWindows10OrOlder
+Root: HKLM; Subkey: "SOFTWARE\Classes\SystemFileAssociations\.pdf\shell\ImageResizerJ"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Player"; Check: IsWindows10OrOlder
+Root: HKLM; Subkey: "SOFTWARE\Classes\SystemFileAssociations\.pdf\shell\ImageResizerJ"; ValueType: string; ValueName: "CommandStateSync"; ValueData: ""; Check: IsWindows10OrOlder
+
 [Run]
 Filename: "{app}\imageresizej.exe"; Description: "{cm:LaunchSettings}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
@@ -160,6 +165,7 @@ begin
   DeleteLegacyExt('.bmp');
   DeleteLegacyExt('.tif');
   DeleteLegacyExt('.tiff');
+  DeleteLegacyExt('.pdf');
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

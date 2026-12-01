@@ -14,6 +14,7 @@ RPM_TOP="$TARGET_DIR/rpmbuild"
 
 cd "$ROOT"
 cargo build --release -p resizer-worker -p resizer-ui
+PDFIUM_SO="$(bash "$ROOT/packaging/linux/fetch_pdfium.sh")"
 
 rm -rf "$RPM_TOP"
 mkdir -p "$RPM_TOP"/{BUILD,RPMS,SOURCES,SPECS,SRPMS,TMP}
@@ -23,6 +24,7 @@ rpmbuild -bb \
     --define "_tmppath $RPM_TOP/TMP" \
     --define "proj_root $ROOT" \
     --define "target_dir $TARGET_DIR" \
+    --define "pdfium_so $PDFIUM_SO" \
     "$ROOT/packaging/linux/imageresizej.spec"
 
 mkdir -p "$ROOT/dist"

@@ -1,4 +1,5 @@
 pub mod config;
+pub mod pdf;
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -7,8 +8,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use image::codecs::avif::AvifEncoder;
@@ -18,6 +19,7 @@ use image::imageops::FilterType;
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageReader, Rgb, RgbImage, RgbaImage};
 use libheif_rs::{ColorSpace, HeifContext, LibHeif, RgbChroma};
+use pdfium_render::prelude::Pdfium;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -60,7 +62,7 @@ fn tr(lang: ResolvedLanguage, ru: &'static str, en: &'static str) -> &'static st
 }
 
 #[cfg(windows)]
-fn to_fs_path(path: &Path) -> Cow<'_, Path> {
+pub(crate) fn to_fs_path(path: &Path) -> Cow<'_, Path> {
     use std::ffi::OsString;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::path::Component;
@@ -105,7 +107,7 @@ fn to_fs_path(path: &Path) -> Cow<'_, Path> {
 }
 
 #[cfg(not(windows))]
-fn to_fs_path(path: &Path) -> Cow<'_, Path> {
+pub(crate) fn to_fs_path(path: &Path) -> Cow<'_, Path> {
     Cow::Borrowed(path)
 }
 
@@ -197,6 +199,27 @@ fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
     }
 }
 
+fn reserve_named_output_path(
+    parent: &Path,
+    stem: &str,
+    ext: &str,
+    reserved: &Mutex<HashSet<String>>,
+) -> PathBuf {
+    let mut guard = reserved.lock().unwrap_or_else(|e| e.into_inner());
+    let mut candidate = parent.join(format!("{stem}.{ext}"));
+    let mut counter = 1u32;
+
+    loop {
+        let key = normalize_key(&candidate);
+        if !to_fs_path(&candidate).exists() && !guard.contains(&key) {
+            guard.insert(key);
+            return candidate;
+        }
+        candidate = parent.join(format!("{stem} ({counter}).{ext}"));
+        counter += 1;
+    }
+}
+
 fn reserve_output_path(
     file_path: &Path,
     config: &AppConfig,
@@ -214,19 +237,52 @@ fn reserve_output_path(
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "image".to_string());
 
+    reserve_named_output_path(parent, &stem, ext, reserved)
+}
+
+fn reserve_output_dir(
+    file_path: &Path,
+    reserved: &Mutex<HashSet<String>>,
+    lang: ResolvedLanguage,
+) -> Result<PathBuf, String> {
+    let parent = file_path.parent().unwrap_or_else(|| Path::new(""));
+    let stem = file_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "document".to_string());
+
     let mut guard = reserved.lock().unwrap_or_else(|e| e.into_inner());
-    let mut candidate = parent.join(format!("{stem}.{ext}"));
+    let mut candidate = parent.join(&stem);
     let mut counter = 1u32;
 
     loop {
         let key = normalize_key(&candidate);
         if !to_fs_path(&candidate).exists() && !guard.contains(&key) {
+            fs::create_dir_all(to_fs_path(&candidate)).map_err(|e| {
+                let prefix = tr(
+                    lang,
+                    "Не удалось создать папку для страниц PDF",
+                    "Failed to create folder for PDF pages",
+                );
+                format!("{prefix}: {e}")
+            })?;
             guard.insert(key);
-            return candidate;
+            return Ok(candidate);
         }
-        candidate = parent.join(format!("{stem} ({counter}).{ext}"));
+        candidate = parent.join(format!("{stem} ({counter})"));
         counter += 1;
     }
+}
+
+fn resize_to_target(img: DynamicImage, target_width: u32, no_upscale: bool) -> DynamicImage {
+    let w = img.width();
+    let h = img.height();
+    let target_w = target_width.max(1);
+    if w == target_w || (no_upscale && w < target_w) {
+        return img;
+    }
+    let new_height = (((target_w as f64 / w as f64) * h as f64).round() as u32).max(1);
+    img.resize_exact(target_w, new_height, FilterType::Lanczos3)
 }
 
 fn open_standard_image(file_path: &Path) -> Result<DynamicImage, Box<dyn Error>> {
@@ -459,21 +515,11 @@ fn process_single(
     }
 
     let img = open_any_image(file_path, lang)?;
-
-    let w = img.width();
-    let h = img.height();
-    if w == 0 || h == 0 {
+    if img.width() == 0 || img.height() == 0 {
         return Err(tr(lang, "Изображение имеет нулевой размер", "Image has zero dimensions").into());
     }
 
-    let target_w = config.target_width.max(1);
-    let resized = if config.no_upscale && w <= target_w {
-        img
-    } else {
-        let new_height = (((target_w as f64 / w as f64) * h as f64).round() as u32).max(1);
-        img.resize_exact(target_w, new_height, FilterType::Lanczos3)
-    };
-
+    let resized = resize_to_target(img, config.target_width, config.no_upscale);
     let new_path = reserve_output_path(file_path, config, reserved);
     save_image_atomic(&resized, &new_path, config, lang)?;
 
@@ -486,6 +532,105 @@ fn process_single(
             lang,
             "Файл сохранён, но не удалось удалить оригинал",
             "Saved output, but failed to delete original",
+        );
+        warning = Some(format!("{msg}: {err}"));
+    }
+
+    Ok(warning)
+}
+
+fn process_single_pdf(
+    pdfium: &Pdfium,
+    file_path: &Path,
+    config: &AppConfig,
+    lang: ResolvedLanguage,
+    reserved: &Mutex<HashSet<String>>,
+) -> Result<Option<String>, String> {
+    if !to_fs_path(file_path).is_file() {
+        return Err(tr(lang, "Файл не найден", "File not found").to_string());
+    }
+
+    let parent = file_path.parent().unwrap_or_else(|| Path::new(""));
+    let stem = file_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "document".to_string());
+    let ext = config.format.extension();
+    let target_w = config.target_width.max(1);
+
+    let channel_cap = (rayon::current_num_threads() * 2).clamp(4, 16);
+    let (tx, rx) = mpsc::sync_channel::<(PathBuf, DynamicImage)>(channel_cap);
+    let mut output_dir: Option<PathBuf> = None;
+
+    std::thread::scope(|scope| {
+        let consumer = scope.spawn(move || {
+            rx.into_iter()
+                .par_bridge()
+                .try_for_each(|(out_path, rendered)| -> Result<(), String> {
+                    let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+                        let resized = resize_to_target(rendered, target_w, true);
+                        save_image_atomic(&resized, &out_path, config, lang)
+                    }));
+                    match outcome {
+                        Ok(Ok(())) => Ok(()),
+                        Ok(Err(err)) => Err(err.to_string()),
+                        Err(payload) => {
+                            let prefix = tr(lang, "Внутренняя ошибка", "Internal error");
+                            Err(format!("{prefix}: {}", panic_message(payload)))
+                        }
+                    }
+                })
+        });
+
+        let render_res = pdf::render_pdf_pages(
+            pdfium,
+            file_path,
+            target_w,
+            lang,
+            |page_num, total_pages, img| {
+                let out_path = if total_pages == 1 {
+                    reserve_named_output_path(parent, &stem, ext, reserved)
+                } else if config.pdf_multipage_folder {
+                    let dir = match &output_dir {
+                        Some(d) => d.clone(),
+                        None => {
+                            let d = reserve_output_dir(file_path, reserved, lang)?;
+                            output_dir = Some(d.clone());
+                            d
+                        }
+                    };
+                    dir.join(pdf::format_page_filename(&stem, page_num, total_pages, ext))
+                } else {
+                    let digits = total_pages.max(1).to_string().len().max(3);
+                    let page_stem = format!("{stem}_{page_num:0digits$}");
+                    reserve_named_output_path(parent, &page_stem, ext, reserved)
+                };
+
+                tx.send((out_path, img))
+                    .map_err(|_| "Encoding worker stopped".to_string())
+            },
+        );
+
+        drop(tx);
+        let consume_res = match consumer.join() {
+            Ok(res) => res,
+            Err(payload) => {
+                let prefix = tr(lang, "Внутренняя ошибка", "Internal error");
+                Err(format!("{prefix}: {}", panic_message(payload)))
+            }
+        };
+
+        consume_res.and_then(|()| render_res.map(|_| ()))
+    })?;
+
+    let mut warning = None;
+    if config.delete_pdf_originals
+        && let Err(err) = remove_file_force(file_path)
+    {
+        let msg = tr(
+            lang,
+            "Страницы сохранены, но не удалось удалить исходный PDF",
+            "Pages saved, but failed to delete original PDF",
         );
         warning = Some(format!("{msg}: {err}"));
     }
@@ -527,10 +672,20 @@ pub fn process_batch(paths: &[PathBuf], config: &AppConfig) -> BatchSummary {
         .filter(|p| seen.insert(normalize_key(p)))
         .collect();
 
+    let mut image_paths = Vec::with_capacity(unique_paths.len());
+    let mut pdf_paths = Vec::new();
+    for path in &unique_paths {
+        if pdf::is_pdf_path(path) {
+            pdf_paths.push(*path);
+        } else {
+            image_paths.push(*path);
+        }
+    }
+
     let mut initial_reserved = HashSet::new();
     if config.delete_originals {
         let ext = config.format.extension();
-        for path in &unique_paths {
+        for path in &image_paths {
             if is_same_extension(path, ext) {
                 initial_reserved.insert(normalize_key(path));
             }
@@ -538,7 +693,7 @@ pub fn process_batch(paths: &[PathBuf], config: &AppConfig) -> BatchSummary {
     }
     let reserved = Mutex::new(initial_reserved);
 
-    let results: Vec<(&Path, Result<Option<String>, String>)> = unique_paths
+    let mut results: Vec<(&Path, Result<Option<String>, String>)> = image_paths
         .par_iter()
         .map(|path| {
             let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
@@ -555,6 +710,31 @@ pub fn process_batch(paths: &[PathBuf], config: &AppConfig) -> BatchSummary {
             (path.as_path(), res)
         })
         .collect();
+
+    if !pdf_paths.is_empty() {
+        match pdf::load_pdfium(lang) {
+            Ok(pdfium) => {
+                for path in pdf_paths {
+                    let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+                        process_single_pdf(&pdfium, path, config, lang, &reserved)
+                    }));
+                    let res = match outcome {
+                        Ok(inner) => inner,
+                        Err(payload) => {
+                            let prefix = tr(lang, "Внутренняя ошибка", "Internal error");
+                            Err(format!("{prefix}: {}", panic_message(payload)))
+                        }
+                    };
+                    results.push((path.as_path(), res));
+                }
+            }
+            Err(err_msg) => {
+                for path in pdf_paths {
+                    results.push((path.as_path(), Err(err_msg.clone())));
+                }
+            }
+        }
+    }
 
     let mut succeeded = 0;
     let mut errors = Vec::new();
@@ -839,6 +1019,47 @@ mod tests {
         let log_text = fs::read_to_string(&log_path).unwrap();
         assert!(log_text.contains("UTC]"));
         assert!(log_text.contains("absent.png"));
+    }
+
+    #[test]
+    fn reserve_output_dir_avoids_existing_folder_collision() {
+        let dir = TempWorkDir::new("pdf_dir");
+        let pdf_path = dir.path().join("report.pdf");
+        let existing = dir.path().join("report");
+        fs::create_dir(&existing).unwrap();
+
+        let reserved = Mutex::new(HashSet::new());
+        let first = reserve_output_dir(&pdf_path, &reserved, ResolvedLanguage::En).unwrap();
+        assert_eq!(first, dir.path().join("report (1)"));
+        assert!(first.is_dir());
+
+        let second = reserve_output_dir(&pdf_path, &reserved, ResolvedLanguage::En).unwrap();
+        assert_eq!(second, dir.path().join("report (2)"));
+        assert!(second.is_dir());
+    }
+
+    #[test]
+    fn mixed_batch_processes_png_when_pdf_fails() {
+        let dir = TempWorkDir::new("mixed_pdf");
+        let png = dir.path().join("ok.png");
+        let broken_pdf = dir.path().join("broken.pdf");
+        write_test_png(&png, 200, 100);
+        fs::write(&broken_pdf, b"not a valid pdf").unwrap();
+
+        let cfg = AppConfig {
+            format: OutputFormat::Jpg,
+            target_width: 100,
+            delete_originals: false,
+            language: LanguageMode::En,
+            ..AppConfig::default()
+        };
+        let summary = process_batch(&[png, broken_pdf.clone()], &cfg);
+        assert_eq!(summary.total, 2);
+        assert_eq!(summary.succeeded, 1);
+        assert_eq!(summary.failed, 1);
+        assert!(dir.path().join("ok.jpg").is_file());
+        assert!(broken_pdf.is_file());
+        assert!(summary.log_path.is_some());
     }
 
     #[cfg(windows)]

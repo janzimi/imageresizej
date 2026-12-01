@@ -18,7 +18,7 @@ use windows::Win32::System::LibraryLoader::{DisableThreadLibraryCalls, GetModule
 use windows::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 use windows::Win32::UI::Shell::{
     IEnumExplorerCommand, IExplorerCommand, IExplorerCommand_Impl, IShellItemArray,
-    SIGDN_FILESYSPATH,
+    SIGDN_FILESYSPATH, SIGDN_PARENTRELATIVEPARSING,
 };
 use windows::core::{GUID, HRESULT, IUnknown, Interface, PWSTR, Result, implement};
 
@@ -106,6 +106,41 @@ fn dll_dir() -> Option<PathBuf> {
     path.parent().map(Path::to_path_buf)
 }
 
+fn is_pdf_name(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+}
+
+fn selection_is_pdf_only(psiitemarray: Option<&IShellItemArray>) -> bool {
+    let Some(items) = psiitemarray else {
+        return false;
+    };
+    let Ok(count) = (unsafe { items.GetCount() }) else {
+        return false;
+    };
+    if count == 0 {
+        return false;
+    }
+
+    let limit = count.min(256);
+    for i in 0..limit {
+        let Ok(item) = (unsafe { items.GetItemAt(i) }) else {
+            return false;
+        };
+        let Ok(pwstr) = (unsafe { item.GetDisplayName(SIGDN_PARENTRELATIVEPARSING) }) else {
+            return false;
+        };
+        let name = String::from_utf16_lossy(unsafe { pwstr.as_wide() });
+        unsafe { CoTaskMemFree(Some(pwstr.0 as *const c_void)) };
+        if !is_pdf_name(&name) {
+            return false;
+        }
+    }
+
+    true
+}
+
 #[implement(IExplorerCommand)]
 struct ImageResizerCommand;
 
@@ -123,11 +158,12 @@ impl Drop for ImageResizerCommand {
 }
 
 impl IExplorerCommand_Impl for ImageResizerCommand_Impl {
-    fn GetTitle(&self, _psiitemarray: Option<&IShellItemArray>) -> Result<PWSTR> {
-        let title = if is_russian() {
-            "Сжать с ImageResizerJ"
-        } else {
-            "Compress with ImageResizerJ"
+    fn GetTitle(&self, psiitemarray: Option<&IShellItemArray>) -> Result<PWSTR> {
+        let title = match (is_russian(), selection_is_pdf_only(psiitemarray)) {
+            (true, true) => "Конвертировать PDF с ImageResizerJ",
+            (true, false) => "Сжать с ImageResizerJ",
+            (false, true) => "Convert PDF with ImageResizerJ",
+            (false, false) => "Compress with ImageResizerJ",
         };
         alloc_pwstr(title)
     }
@@ -140,11 +176,12 @@ impl IExplorerCommand_Impl for ImageResizerCommand_Impl {
         Err(E_NOTIMPL.into())
     }
 
-    fn GetToolTip(&self, _psiitemarray: Option<&IShellItemArray>) -> Result<PWSTR> {
-        let tip = if is_russian() {
-            "Уменьшить и конвертировать выделенные изображения"
-        } else {
-            "Resize and convert selected images"
+    fn GetToolTip(&self, psiitemarray: Option<&IShellItemArray>) -> Result<PWSTR> {
+        let tip = match (is_russian(), selection_is_pdf_only(psiitemarray)) {
+            (true, true) => "Сохранить страницы PDF как сжатые изображения",
+            (true, false) => "Уменьшить и конвертировать выделенные изображения и PDF",
+            (false, true) => "Convert PDF pages into compressed images",
+            (false, false) => "Resize and convert selected images and PDFs",
         };
         alloc_pwstr(tip)
     }
@@ -344,6 +381,14 @@ mod tests {
             Some("auto")
         );
         assert_eq!(extract_language_setting(r#"{"format":"png"}"#), None);
+    }
+
+    #[test]
+    fn is_pdf_name_matches_pdf_extension() {
+        assert!(is_pdf_name("document.pdf"));
+        assert!(is_pdf_name("SCAN_01.PDF"));
+        assert!(!is_pdf_name("photo.jpg"));
+        assert!(!is_pdf_name("pdf"));
     }
 
     #[test]
