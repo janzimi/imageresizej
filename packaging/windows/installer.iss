@@ -37,6 +37,10 @@ english.InstallCertMsg=Installing Explorer extension certificate...
 russian.InstallCertMsg=Установка сертификата расширения Проводника...
 english.RegisterMenuMsg=Registering Windows 11 context menu...
 russian.RegisterMenuMsg=Регистрация контекстного меню Windows 11...
+english.InstallCertFailMsg=Failed to install the Explorer extension certificate (code %1). The Windows 11 context menu may not appear.
+russian.InstallCertFailMsg=Не удалось установить сертификат расширения Проводника (код %1). Пункт меню в Windows 11 может не появиться.
+english.RegisterMenuFailMsg=Failed to register the Windows 11 context menu (code %1).
+russian.RegisterMenuFailMsg=Не удалось зарегистрировать контекстное меню Windows 11 (код %1).
 english.LaunchSettings=Open ImageResizerJ settings
 russian.LaunchSettings=Открыть настройки ImageResizerJ
 
@@ -108,17 +112,12 @@ Root: HKLM; Subkey: "SOFTWARE\Classes\SystemFileAssociations\.tiff\shell\ImageRe
 Root: HKLM; Subkey: "SOFTWARE\Classes\SystemFileAssociations\.tiff\shell\ImageResizerJ"; ValueType: string; ValueName: "CommandStateSync"; ValueData: ""; Check: IsWindows10OrOlder
 
 [Run]
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""Import-Certificate -FilePath '{code:GetPsAppPath}\ImageResizerJ.cer' -CertStoreLocation 'Cert:\LocalMachine\Root' | Out-Null"""; StatusMsg: "{cm:InstallCertMsg}"; Flags: runhidden waituntilterminated; Check: IsWindows11
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""Get-AppxPackage -Name ImageResizerJ -ErrorAction SilentlyContinue | Remove-AppxPackage -ErrorAction SilentlyContinue; Add-AppxPackage -Path '{code:GetPsAppPath}\ImageResizerJ.msix' -ExternalLocation '{code:GetPsAppPath}'"""; StatusMsg: "{cm:RegisterMenuMsg}"; Flags: runhidden waituntilterminated runasoriginaluser; Check: IsWindows11
 Filename: "{app}\imageresizej.exe"; Description: "{cm:LaunchSettings}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [UninstallRun]
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""Get-AppxPackage -AllUsers -Name ImageResizerJ -ErrorAction SilentlyContinue | Remove-AppxPackage -AllUsers -ErrorAction SilentlyContinue; Get-AppxPackage -Name ImageResizerJ -ErrorAction SilentlyContinue | Remove-AppxPackage -ErrorAction SilentlyContinue"""; RunOnceId: "RemoveAppx"; Flags: runhidden waituntilterminated; Check: IsWindows11
-Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""Get-ChildItem Cert:\LocalMachine\Root | Where-Object {{ $_.Subject -eq 'CN=ImageResizerJ' } | Remove-Item -ErrorAction SilentlyContinue"""; RunOnceId: "RemoveCert"; Flags: runhidden waituntilterminated; Check: IsWindows11
-
-[UninstallDelete]
-Type: filesandordirs; Name: "{localappdata}\ImageResizerJ\data\webview"
-Type: filesandordirs; Name: "{localappdata}\ImageResizerJ\data\webview-toast"
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""Get-AppxPackage -AllUsers -Name ImageResizerJ -ErrorAction SilentlyContinue | ForEach-Object {{ Remove-AppxPackage -Package $_.PackageFullName -AllUsers -ErrorAction SilentlyContinue; Remove-AppxPackage -Package $_.PackageFullName -ErrorAction SilentlyContinue }; Get-AppxPackage -Name ImageResizerJ -ErrorAction SilentlyContinue | Remove-AppxPackage -ErrorAction SilentlyContinue"""; RunOnceId: "RemoveAppx"; Flags: runhidden waituntilterminated; Check: IsWindows11
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""Get-ChildItem Cert:\LocalMachine\Root | Where-Object {{ $_.Subject -eq 'CN=ImageResizerJ' } | Remove-Item -ErrorAction SilentlyContinue"""; RunOnceId: "RemoveCert"; Flags: runhidden waituntilterminated; Check: IsWindows11
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""Get-ChildItem -Path ($env:SystemDrive + '\Users\*\AppData\Local\ImageResizerJ\data\webview*') -Directory -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue"""; RunOnceId: "RemoveWebViewCache"; Flags: runhidden waituntilterminated
 
 [Code]
 function IsWindows11: Boolean;
@@ -134,8 +133,68 @@ begin
   Result := not IsWindows11;
 end;
 
-function GetPsAppPath(Param: String): String;
+function GetPsAppPath: String;
 begin
   Result := ExpandConstant('{app}');
   StringChangeEx(Result, '''', '''''', True);
+end;
+
+procedure DeleteLegacyExt(const Ext: String);
+begin
+  RegDeleteKeyIncludingSubkeys(HKLM, 'SOFTWARE\Classes\SystemFileAssociations\' + Ext + '\shell\ImageResizerJ');
+end;
+
+procedure CleanupLegacyWin10Registry;
+begin
+  RegDeleteKeyIncludingSubkeys(HKLM, 'SOFTWARE\Classes\CLSID\{#Clsid}');
+  DeleteLegacyExt('.jpg');
+  DeleteLegacyExt('.jpeg');
+  DeleteLegacyExt('.jpe');
+  DeleteLegacyExt('.jfif');
+  DeleteLegacyExt('.png');
+  DeleteLegacyExt('.webp');
+  DeleteLegacyExt('.heic');
+  DeleteLegacyExt('.heif');
+  DeleteLegacyExt('.hif');
+  DeleteLegacyExt('.avif');
+  DeleteLegacyExt('.bmp');
+  DeleteLegacyExt('.tif');
+  DeleteLegacyExt('.tiff');
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  PsExe, PsAppPath, Params: String;
+  ResultCode: Integer;
+  Ok: Boolean;
+begin
+  if (CurStep = ssPostInstall) and IsWindows11 then
+  begin
+    CleanupLegacyWin10Registry;
+
+    PsExe := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+    PsAppPath := GetPsAppPath;
+
+    WizardForm.StatusLabel.Caption := CustomMessage('InstallCertMsg');
+    Params := '-NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference = ''Stop''; Import-Certificate -FilePath ''' + PsAppPath + '\ImageResizerJ.cer'' -CertStoreLocation ''Cert:\LocalMachine\Root'' | Out-Null"';
+    Ok := Exec(PsExe, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    if (not Ok) or (ResultCode <> 0) then
+    begin
+      if not Ok then ResultCode := -1;
+      SuppressibleMsgBox(
+        FmtMessage(CustomMessage('InstallCertFailMsg'), [IntToStr(ResultCode)]),
+        mbError, MB_OK, IDOK);
+    end;
+
+    WizardForm.StatusLabel.Caption := CustomMessage('RegisterMenuMsg');
+    Params := '-NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference = ''Stop''; Get-AppxPackage -Name ImageResizerJ -ErrorAction SilentlyContinue | Remove-AppxPackage -ErrorAction SilentlyContinue; Add-AppxPackage -Path ''' + PsAppPath + '\ImageResizerJ.msix'' -ExternalLocation ''' + PsAppPath + '''"';
+    Ok := ExecAsOriginalUser(PsExe, Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    if (not Ok) or (ResultCode <> 0) then
+    begin
+      if not Ok then ResultCode := -1;
+      SuppressibleMsgBox(
+        FmtMessage(CustomMessage('RegisterMenuFailMsg'), [IntToStr(ResultCode)]),
+        mbError, MB_OK, IDOK);
+    end;
+  end;
 end;

@@ -3,7 +3,7 @@
 use std::env;
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use resizer_core::{AppConfig, ResolvedLanguage, ToastPayload, detect_system_language};
@@ -32,16 +32,25 @@ struct SettingsState {
     system_language: ResolvedLanguage,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum IpcMessage {
-    Ready { height: f64 },
-    Resize { height: f64 },
-    Save { config: AppConfig },
+    Ready {
+        #[serde(default)]
+        height: f64,
+    },
+    Resize {
+        height: f64,
+    },
+    Save {
+        config: AppConfig,
+    },
     Drag,
     Minimize,
     Close,
-    OpenLog { path: String },
+    OpenLog {
+        path: String,
+    },
 }
 
 enum UserEvent {
@@ -66,10 +75,20 @@ fn escape_inline_json(json: &str) -> String {
 
 fn open_file_in_os(path: &str) {
     #[cfg(target_os = "windows")]
-    let _ = Command::new("notepad.exe").arg(path).spawn();
+    let _ = Command::new("notepad.exe")
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
 
     #[cfg(target_os = "linux")]
-    let _ = Command::new("xdg-open").arg(path).spawn();
+    let _ = Command::new("xdg-open")
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
 }
 
 fn log_ui_error(msg: &str) {
@@ -123,6 +142,27 @@ fn enable_minimize_box(window: &Window) {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn show_window_no_activate(window: &Window) {
+    use tao::platform::windows::WindowExtWindows;
+
+    const SW_SHOWNOACTIVATE: i32 = 4;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn ShowWindow(hwnd: isize, cmd_show: i32) -> i32;
+    }
+
+    unsafe {
+        ShowWindow(window.hwnd(), SW_SHOWNOACTIVATE);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn show_window_no_activate(window: &Window) {
+    window.set_visible(true);
+}
+
 fn build_webview(builder: WebViewBuilder<'_>, window: &Window) -> Option<WebView> {
     let res = {
         #[cfg(not(target_os = "linux"))]
@@ -133,7 +173,10 @@ fn build_webview(builder: WebViewBuilder<'_>, window: &Window) -> Option<WebView
         {
             use tao::platform::unix::WindowExtUnix;
             use wry::WebViewBuilderExtUnix;
-            let vbox = window.default_vbox().expect("GTK vbox");
+            let Some(vbox) = window.default_vbox() else {
+                log_ui_error("GTK default_vbox unavailable");
+                return None;
+            };
             builder.build_gtk(vbox)
         }
     };
@@ -192,13 +235,19 @@ fn run_settings() {
         config_path: AppConfig::config_path().display().to_string(),
         system_language: detect_system_language(),
     };
-    let json = escape_inline_json(&serde_json::to_string(&state).unwrap());
-    let html = SETTINGS_HTML.replace("__INITIAL_STATE__", &json);
+    let raw_json = match serde_json::to_string(&state) {
+        Ok(json) => json,
+        Err(e) => {
+            log_ui_error(&format!("Settings state serialization error: {e}"));
+            return;
+        }
+    };
+    let html = SETTINGS_HTML.replace("__INITIAL_STATE__", &escape_inline_json(&raw_json));
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
-    let win_w = 480.0_f64;
+    let win_w = 452.0_f64;
 
     #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
     let mut wb = WindowBuilder::new()
@@ -216,7 +265,13 @@ fn run_settings() {
         wb = wb.with_undecorated_shadow(false);
     }
 
-    let window = wb.build(&event_loop).expect("Failed to create window");
+    let window = match wb.build(&event_loop) {
+        Ok(w) => w,
+        Err(e) => {
+            log_ui_error(&format!("Settings window creation error: {e}"));
+            return;
+        }
+    };
 
     #[cfg(target_os = "windows")]
     enable_minimize_box(&window);
@@ -257,11 +312,11 @@ fn run_settings() {
         return;
     };
 
-    let managed = ManagedWebView {
+    let mut managed = Some(ManagedWebView {
         webview,
         window,
         _web_context: web_context,
-    };
+    });
 
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(4000));
@@ -275,39 +330,46 @@ fn run_settings() {
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
 
+        if matches!(event, Event::LoopDestroyed) {
+            let _ = managed.take();
+            return;
+        }
+
+        let Some(m) = managed.as_ref() else {
+            return;
+        };
+
         match event {
             Event::UserEvent(UserEvent::Ready(content_h)) => {
-                current_win_h = clamp_window_height(&managed.window, content_h);
+                current_win_h = clamp_window_height(&m.window, content_h);
                 if !is_shown {
                     is_shown = true;
-                    center_and_resize(&managed.window, win_w, current_win_h);
-                    managed.window.set_visible(true);
-                    managed.window.set_focus();
+                    center_and_resize(&m.window, win_w, current_win_h);
+                    m.window.set_visible(true);
+                    m.window.set_focus();
                 } else {
-                    managed
-                        .window
+                    m.window
                         .set_inner_size(LogicalSize::new(win_w, current_win_h));
                 }
             }
             Event::UserEvent(UserEvent::FallbackReady(content_h)) if !is_shown => {
                 is_shown = true;
-                current_win_h = clamp_window_height(&managed.window, content_h);
-                center_and_resize(&managed.window, win_w, current_win_h);
-                managed.window.set_visible(true);
-                managed.window.set_focus();
+                current_win_h = clamp_window_height(&m.window, content_h);
+                center_and_resize(&m.window, win_w, current_win_h);
+                m.window.set_visible(true);
+                m.window.set_focus();
             }
             Event::UserEvent(UserEvent::Resize(content_h)) if is_shown => {
-                current_win_h = clamp_window_height(&managed.window, content_h);
-                managed
-                    .window
+                current_win_h = clamp_window_height(&m.window, content_h);
+                m.window
                     .set_inner_size(LogicalSize::new(win_w, current_win_h));
             }
             Event::UserEvent(UserEvent::Drag) => {
-                let _ = managed.window.drag_window();
+                let _ = m.window.drag_window();
             }
             Event::UserEvent(UserEvent::Minimize) => {
                 was_minimized = true;
-                managed.window.set_minimized(true);
+                m.window.set_minimized(true);
             }
             Event::WindowEvent {
                 event: WindowEvent::Resized(size),
@@ -317,15 +379,15 @@ fn run_settings() {
                     was_minimized = true;
                 } else if was_minimized && is_shown {
                     was_minimized = false;
-                    refresh_after_restore(&managed, win_w, current_win_h);
+                    refresh_after_restore(m, win_w, current_win_h);
                 }
             }
             Event::WindowEvent {
                 event: WindowEvent::Focused(true),
                 ..
-            } if was_minimized && is_shown && !managed.window.is_minimized() => {
+            } if was_minimized && is_shown && !m.window.is_minimized() => {
                 was_minimized = false;
-                refresh_after_restore(&managed, win_w, current_win_h);
+                refresh_after_restore(m, win_w, current_win_h);
             }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
@@ -345,8 +407,14 @@ fn run_toast(payload_json: &str) {
         Err(_) => return,
     };
 
-    let safe_json = escape_inline_json(&serde_json::to_string(&payload).unwrap());
-    let html = TOAST_HTML.replace("__TOAST_DATA__", &safe_json);
+    let raw_json = match serde_json::to_string(&payload) {
+        Ok(json) => json,
+        Err(e) => {
+            log_ui_error(&format!("Toast payload serialization error: {e}"));
+            return;
+        }
+    };
+    let html = TOAST_HTML.replace("__TOAST_DATA__", &escape_inline_json(&raw_json));
 
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
@@ -362,6 +430,7 @@ fn run_toast(payload_json: &str) {
         .with_transparent(true)
         .with_always_on_top(true)
         .with_resizable(false)
+        .with_visible(false)
         .with_focused(false);
 
     #[cfg(target_os = "windows")]
@@ -370,9 +439,13 @@ fn run_toast(payload_json: &str) {
         wb = wb.with_skip_taskbar(true).with_undecorated_shadow(false);
     }
 
-    let window = wb
-        .build(&event_loop)
-        .expect("Failed to create toast window");
+    let window = match wb.build(&event_loop) {
+        Ok(w) => w,
+        Err(e) => {
+            log_ui_error(&format!("Toast window creation error: {e}"));
+            return;
+        }
+    };
 
     if let Some(monitor) = window.primary_monitor() {
         let scale = monitor.scale_factor();
@@ -394,6 +467,9 @@ fn run_toast(payload_json: &str) {
         .with_ipc_handler(move |req| {
             if let Ok(msg) = serde_json::from_str::<IpcMessage>(req.body()) {
                 match msg {
+                    IpcMessage::Ready { .. } => {
+                        let _ = ipc_proxy.send_event(UserEvent::Ready(0.0));
+                    }
                     IpcMessage::Close => {
                         let _ = ipc_proxy.send_event(UserEvent::Close);
                     }
@@ -409,22 +485,45 @@ fn run_toast(payload_json: &str) {
         return;
     };
 
-    let managed = ManagedWebView {
+    let mut managed = Some(ManagedWebView {
         webview,
         window,
         _web_context: web_context,
-    };
+    });
+
+    let show_proxy = proxy.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1500));
+        let _ = show_proxy.send_event(UserEvent::FallbackReady(0.0));
+    });
 
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(20));
         let _ = proxy.send_event(UserEvent::Close);
     });
 
+    let mut is_shown = false;
+
     event_loop.run(move |event, _, control_flow| {
-        let _ = &managed;
         *control_flow = ControlFlow::Wait;
 
+        if matches!(event, Event::LoopDestroyed) {
+            let _ = managed.take();
+            return;
+        }
+
+        let Some(m) = managed.as_ref() else {
+            return;
+        };
+
         match event {
+            Event::UserEvent(UserEvent::Ready(_))
+            | Event::UserEvent(UserEvent::FallbackReady(_))
+                if !is_shown =>
+            {
+                is_shown = true;
+                show_window_no_activate(&m.window);
+            }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
@@ -447,5 +546,38 @@ fn main() {
         run_toast(&args[2]);
     } else {
         run_settings();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escape_inline_json_prevents_script_breakout() {
+        let input = r#"{"path":"C:\\a\\</script>\\b"}"#;
+        let escaped = escape_inline_json(input);
+        assert!(!escaped.contains("</script>"));
+        assert!(escaped.contains("<\\/script>"));
+    }
+
+    #[test]
+    fn ipc_message_parses_ready_with_and_without_height() {
+        let settings_msg: IpcMessage =
+            serde_json::from_str(r#"{"type":"ready","height":640.5}"#).unwrap();
+        assert!(matches!(settings_msg, IpcMessage::Ready { height } if (height - 640.5).abs() < f64::EPSILON));
+
+        let toast_msg: IpcMessage = serde_json::from_str(r#"{"type":"ready"}"#).unwrap();
+        assert!(matches!(toast_msg, IpcMessage::Ready { height } if height == 0.0));
+    }
+
+    #[test]
+    fn ipc_message_parses_open_log_and_close() {
+        let log_msg: IpcMessage =
+            serde_json::from_str(r#"{"type":"open_log","path":"C:\\tmp\\log.txt"}"#).unwrap();
+        assert!(matches!(log_msg, IpcMessage::OpenLog { path } if path == r"C:\tmp\log.txt"));
+
+        let close_msg: IpcMessage = serde_json::from_str(r#"{"type":"close"}"#).unwrap();
+        assert!(matches!(close_msg, IpcMessage::Close));
     }
 }

@@ -695,8 +695,9 @@ function saveConfig() {
 function updateQualitySlider() {
   const min = Number(qualityRange.min);
   const max = Number(qualityRange.max);
-  const pct = ((config.quality - min) / (max - min)) * 100;
-  qualityRange.value = config.quality;
+  const rawPct = ((config.quality - min) / (max - min)) * 100;
+  const pct = Math.max(0, Math.min(100, rawPct));
+  qualityRange.value = Math.max(min, Math.min(max, config.quality));
   qualityRange.style.setProperty("--fill-pos", pct + "%");
   qualityVal.textContent = config.quality + "%";
 }

@@ -63,7 +63,11 @@ chmod 0644 "$PREFIX/share/applications/imageresizej.desktop"
 sed -E "s|^Exec=(.*/)?resizer-worker|Exec=${PREFIX}/bin/resizer-worker|" \
     "$SCRIPT_DIR/share/kio/servicemenus/imageresizej.desktop" \
     > "$PREFIX/share/kio/servicemenus/imageresizej.desktop"
-chmod 0644 "$PREFIX/share/kio/servicemenus/imageresizej.desktop"
+if [ "$(id -u)" -eq 0 ]; then
+    chmod 0644 "$PREFIX/share/kio/servicemenus/imageresizej.desktop"
+else
+    chmod 0755 "$PREFIX/share/kio/servicemenus/imageresizej.desktop"
+fi
 
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f -t "$PREFIX/share/icons/hicolor" >/dev/null 2>&1 || true

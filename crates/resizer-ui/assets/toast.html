@@ -215,10 +215,13 @@ btnClose.addEventListener("click", closeToast);
 card.addEventListener("mouseenter", () => clearTimeout(timer));
 card.addEventListener("mouseleave", scheduleClose);
 
-requestAnimationFrame(() => {
-  card.classList.add("show");
-  scheduleClose();
-});
+setTimeout(() => {
+  window.ipc.postMessage(JSON.stringify({ type: "ready" }));
+  requestAnimationFrame(() => {
+    card.classList.add("show");
+    scheduleClose();
+  });
+}, 0);
 </script>
 </body>
 </html>

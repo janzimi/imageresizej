@@ -1,9 +1,12 @@
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
+
+static CONFIG_TMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -90,7 +93,7 @@ impl LanguageMode {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
     pub format: OutputFormat,
@@ -125,6 +128,12 @@ impl AppConfig {
         self.language.resolve()
     }
 
+    pub fn normalized(mut self) -> Self {
+        self.target_width = self.target_width.max(1);
+        self.quality = self.quality.clamp(1, 100);
+        self
+    }
+
     pub fn config_path() -> PathBuf {
         if let Some(dirs) = ProjectDirs::from("", "", "ImageResizerJ") {
             dirs.config_dir().join("config.json")
@@ -145,25 +154,187 @@ impl AppConfig {
     }
 
     pub fn load_or_create() -> Self {
-        let path = Self::config_path();
-        if let Ok(text) = fs::read_to_string(&path)
-            && let Ok(cfg) = serde_json::from_str::<AppConfig>(&text)
-        {
-            return cfg;
-        }
+        Self::load_or_create_at(&Self::config_path())
+    }
 
-        let default_cfg = Self::default();
-        let _ = default_cfg.save();
-        default_cfg
+    pub fn load_or_create_at(path: &Path) -> Self {
+        match fs::read_to_string(path) {
+            Ok(text) => {
+                let clean = text.strip_prefix('\u{feff}').unwrap_or(&text);
+                serde_json::from_str::<AppConfig>(clean)
+                    .map(AppConfig::normalized)
+                    .unwrap_or_default()
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                let default_cfg = Self::default();
+                let _ = default_cfg.save_to(path);
+                default_cfg
+            }
+            Err(_) => Self::default(),
+        }
     }
 
     pub fn save(&self) -> io::Result<()> {
-        let path = Self::config_path();
-        if let Some(parent) = path.parent() {
+        self.save_to(&Self::config_path())
+    }
+
+    pub fn save_to(&self, path: &Path) -> io::Result<()> {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
             fs::create_dir_all(parent)?;
         }
-        let json = serde_json::to_string_pretty(self)
+
+        let normalized = self.clone().normalized();
+        let json = serde_json::to_string_pretty(&normalized)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        fs::write(path, json)
+
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("config.json");
+        let seq = CONFIG_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp_name = format!(".{file_name}.tmp.{}.{seq}", std::process::id());
+        let tmp_path = match path.parent() {
+            Some(parent) => parent.join(tmp_name),
+            None => PathBuf::from(tmp_name),
+        };
+
+        if let Err(err) = fs::write(&tmp_path, json) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+        if let Err(err) = fs::rename(&tmp_path, path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    static TEST_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    struct TestDir {
+        path: PathBuf,
+    }
+
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            let seq = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "imageresizej_cfg_test_{}_{}_{}",
+                label,
+                std::process::id(),
+                seq
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self { path }
+        }
+
+        fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    #[test]
+    fn load_or_create_writes_default_when_missing() {
+        let dir = TestDir::new("missing");
+        let cfg_path = dir.path().join("nested").join("config.json");
+
+        let cfg = AppConfig::load_or_create_at(&cfg_path);
+        assert_eq!(cfg, AppConfig::default());
+        assert!(cfg_path.is_file());
+
+        let reloaded = AppConfig::load_or_create_at(&cfg_path);
+        assert_eq!(reloaded, AppConfig::default());
+    }
+
+    #[test]
+    fn load_or_create_preserves_corrupted_file() {
+        let dir = TestDir::new("corrupted");
+        let cfg_path = dir.path().join("config.json");
+        let broken = "{ not valid json";
+        fs::write(&cfg_path, broken).unwrap();
+
+        let cfg = AppConfig::load_or_create_at(&cfg_path);
+        assert_eq!(cfg, AppConfig::default());
+        assert_eq!(fs::read_to_string(&cfg_path).unwrap(), broken);
+    }
+
+    #[test]
+    fn load_or_create_normalizes_bounds_and_strips_bom() {
+        let dir = TestDir::new("normalize");
+        let cfg_path = dir.path().join("config.json");
+        fs::write(&cfg_path, "\u{feff}{\"target_width\": 0, \"quality\": 250}").unwrap();
+
+        let cfg = AppConfig::load_or_create_at(&cfg_path);
+        assert_eq!(cfg.target_width, 1);
+        assert_eq!(cfg.quality, 100);
+
+        fs::write(&cfg_path, "{\"quality\": 0}").unwrap();
+        let cfg_low = AppConfig::load_or_create_at(&cfg_path);
+        assert_eq!(cfg_low.quality, 1);
+    }
+
+    #[test]
+    fn save_to_replaces_atomically_without_temp_leftovers() {
+        let dir = TestDir::new("atomic");
+        let cfg_path = dir.path().join("config.json");
+
+        let first = AppConfig {
+            format: OutputFormat::Png,
+            target_width: 800,
+            quality: 85,
+            ..AppConfig::default()
+        };
+        first.save_to(&cfg_path).unwrap();
+
+        let second = AppConfig {
+            format: OutputFormat::Avif,
+            target_width: 1920,
+            quality: 120,
+            hint_dismissed: true,
+            ..AppConfig::default()
+        };
+        second.save_to(&cfg_path).unwrap();
+
+        let loaded = AppConfig::load_or_create_at(&cfg_path);
+        assert_eq!(loaded.format, OutputFormat::Avif);
+        assert_eq!(loaded.target_width, 1920);
+        assert_eq!(loaded.quality, 100);
+        assert!(loaded.hint_dismissed);
+
+        let entries: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0], "config.json");
+    }
+
+    #[test]
+    fn partial_json_uses_serde_defaults() {
+        let dir = TestDir::new("partial");
+        let cfg_path = dir.path().join("config.json");
+        fs::write(&cfg_path, "{\"format\": \"webp\"}").unwrap();
+
+        let cfg = AppConfig::load_or_create_at(&cfg_path);
+        assert_eq!(cfg.format, OutputFormat::Webp);
+        assert_eq!(cfg.target_width, 1024);
+        assert_eq!(cfg.quality, 90);
+        assert!(cfg.no_upscale);
+        assert!(cfg.delete_originals);
     }
 }

@@ -8,14 +8,16 @@ License:        MIT
 Group:          Graphics
 ExclusiveArch:  x86_64
 
+%{!?target_dir:%define target_dir %{proj_root}/target}
+
 %description
 ImageResizerJ is a fast desktop utility for batch resizing and converting
 images (JPG, PNG, WebP, AVIF, HEIC) with KDE Dolphin context menu integration.
 
 %install
-install -Dm0755 "%{proj_root}/target/release/imageresizej" \
+install -Dm0755 "%{target_dir}/release/imageresizej" \
     "%buildroot%_bindir/imageresizej"
-install -Dm0755 "%{proj_root}/target/release/resizer-worker" \
+install -Dm0755 "%{target_dir}/release/resizer-worker" \
     "%buildroot%_bindir/resizer-worker"
 install -Dm0644 "%{proj_root}/assets/imageresizej.svg" \
     "%buildroot%_datadir/icons/hicolor/scalable/apps/imageresizej.svg"

@@ -4,7 +4,7 @@ use std::ffi::{OsString, c_void};
 use std::fs;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use windows::Win32::Foundation::{
@@ -26,7 +26,12 @@ const CLSID_IMAGE_RESIZER_J: GUID = GUID::from_u128(0x7d4b3c9e_5a1f_4e82_9b6a_3c
 
 static DLL_HMODULE: AtomicUsize = AtomicUsize::new(0);
 static ACTIVE_OBJECTS: AtomicUsize = AtomicUsize::new(0);
+static SERVER_LOCKS: AtomicUsize = AtomicUsize::new(0);
 static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+fn decrement_saturated(counter: &AtomicUsize) {
+    let _ = counter.try_update(Ordering::AcqRel, Ordering::Acquire, |val| val.checked_sub(1));
+}
 
 fn detect_system_is_ru() -> bool {
     #[link(name = "kernel32")]
@@ -113,7 +118,7 @@ impl ImageResizerCommand {
 
 impl Drop for ImageResizerCommand {
     fn drop(&mut self) {
-        ACTIVE_OBJECTS.fetch_sub(1, Ordering::AcqRel);
+        decrement_saturated(&ACTIVE_OBJECTS);
     }
 }
 
@@ -201,13 +206,19 @@ impl IExplorerCommand_Impl for ImageResizerCommand_Impl {
             .collect::<Vec<_>>()
             .join("\n");
 
-        if fs::write(&list_file, payload).is_ok()
-            && Command::new(&worker)
+        if fs::write(&list_file, payload).is_ok() {
+            if Command::new(&worker)
                 .arg("--from-file")
                 .arg(&list_file)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
                 .spawn()
                 .is_err()
-        {
+            {
+                let _ = fs::remove_file(&list_file);
+            }
+        } else {
             let _ = fs::remove_file(&list_file);
         }
 
@@ -235,7 +246,7 @@ impl ClassFactory {
 
 impl Drop for ClassFactory {
     fn drop(&mut self) {
-        ACTIVE_OBJECTS.fetch_sub(1, Ordering::AcqRel);
+        decrement_saturated(&ACTIVE_OBJECTS);
     }
 }
 
@@ -251,6 +262,10 @@ impl IClassFactory_Impl for ClassFactory_Impl {
         }
         unsafe { *ppvobject = std::ptr::null_mut() };
 
+        if riid.is_null() {
+            return Err(E_POINTER.into());
+        }
+
         if punkouter.is_some() {
             return Err(CLASS_E_NOAGGREGATION.into());
         }
@@ -261,9 +276,9 @@ impl IClassFactory_Impl for ClassFactory_Impl {
 
     fn LockServer(&self, flock: BOOL) -> Result<()> {
         if flock.as_bool() {
-            ACTIVE_OBJECTS.fetch_add(1, Ordering::Relaxed);
+            SERVER_LOCKS.fetch_add(1, Ordering::Relaxed);
         } else {
-            ACTIVE_OBJECTS.fetch_sub(1, Ordering::AcqRel);
+            decrement_saturated(&SERVER_LOCKS);
         }
         Ok(())
     }
@@ -289,6 +304,10 @@ pub unsafe extern "system" fn DllGetClassObject(
     }
     unsafe { *ppv = std::ptr::null_mut() };
 
+    if riid.is_null() {
+        return E_POINTER;
+    }
+
     if rclsid.is_null() || unsafe { *rclsid } != CLSID_IMAGE_RESIZER_J {
         return CLASS_E_CLASSNOTAVAILABLE;
     }
@@ -299,9 +318,69 @@ pub unsafe extern "system" fn DllGetClassObject(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn DllCanUnloadNow() -> HRESULT {
-    if ACTIVE_OBJECTS.load(Ordering::Acquire) == 0 {
+    if ACTIVE_OBJECTS.load(Ordering::Acquire) == 0 && SERVER_LOCKS.load(Ordering::Acquire) == 0 {
         S_OK
     } else {
         S_FALSE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_language_setting_parses_values() {
+        assert_eq!(
+            extract_language_setting(r#"{"format":"jpg","language":"ru"}"#),
+            Some("ru")
+        );
+        assert_eq!(
+            extract_language_setting("{\n  \"language\" : \"en\"\n}"),
+            Some("en")
+        );
+        assert_eq!(
+            extract_language_setting(r#"{"language": 123, "language": "auto"}"#),
+            Some("auto")
+        );
+        assert_eq!(extract_language_setting(r#"{"format":"png"}"#), None);
+    }
+
+    #[test]
+    fn decrement_saturated_never_underflows() {
+        let counter = AtomicUsize::new(2);
+        decrement_saturated(&counter);
+        assert_eq!(counter.load(Ordering::Acquire), 1);
+        decrement_saturated(&counter);
+        assert_eq!(counter.load(Ordering::Acquire), 0);
+        decrement_saturated(&counter);
+        assert_eq!(counter.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn dll_get_class_object_rejects_null_and_unknown_args() {
+        let mut out: *mut c_void = std::ptr::null_mut();
+
+        let hr_null_ppv = unsafe {
+            DllGetClassObject(
+                &CLSID_IMAGE_RESIZER_J,
+                &IClassFactory::IID,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(hr_null_ppv, E_POINTER);
+
+        let hr_null_riid =
+            unsafe { DllGetClassObject(&CLSID_IMAGE_RESIZER_J, std::ptr::null(), &mut out) };
+        assert_eq!(hr_null_riid, E_POINTER);
+        assert!(out.is_null());
+
+        let hr_null_clsid =
+            unsafe { DllGetClassObject(std::ptr::null(), &IClassFactory::IID, &mut out) };
+        assert_eq!(hr_null_clsid, CLASS_E_CLASSNOTAVAILABLE);
+
+        let wrong = GUID::from_u128(1);
+        let hr_wrong = unsafe { DllGetClassObject(&wrong, &IClassFactory::IID, &mut out) };
+        assert_eq!(hr_wrong, CLASS_E_CLASSNOTAVAILABLE);
     }
 }

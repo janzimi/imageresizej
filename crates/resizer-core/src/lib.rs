@@ -1,13 +1,15 @@
 pub mod config;
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::error::Error;
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufWriter, Write};
+use std::io::{self, BufWriter, Write};
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use image::codecs::avif::AvifEncoder;
 use image::codecs::jpeg::JpegEncoder;
@@ -22,6 +24,9 @@ use serde::{Deserialize, Serialize};
 pub use config::{
     AppConfig, LanguageMode, OutputFormat, ResolvedLanguage, ThemeMode, detect_system_language,
 };
+
+const WEBP_MAX_DIMENSION: u32 = 16_383;
+const AVIF_ENCODE_SPEED: u8 = 6;
 
 static TEMP_FILE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -54,10 +59,68 @@ fn tr(lang: ResolvedLanguage, ru: &'static str, en: &'static str) -> &'static st
     }
 }
 
+#[cfg(windows)]
+fn to_fs_path(path: &Path) -> Cow<'_, Path> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::path::Component;
+
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    if abs.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Cow::Borrowed(path);
+    }
+
+    let wide: Vec<u16> = abs.as_os_str().encode_wide().collect();
+    if wide.len() < 200 {
+        return Cow::Borrowed(path);
+    }
+
+    let backslash = b'\\' as u16;
+    let qmark = b'?' as u16;
+    let dot = b'.' as u16;
+    let colon = b':' as u16;
+
+    if wide.len() >= 4
+        && wide[0] == backslash
+        && wide[1] == backslash
+        && (wide[2] == qmark || wide[2] == dot)
+        && wide[3] == backslash
+    {
+        return Cow::Owned(abs);
+    }
+
+    if wide.len() >= 2 && wide[0] == backslash && wide[1] == backslash {
+        let mut pref: Vec<u16> = r"\\?\UNC\".encode_utf16().collect();
+        pref.extend_from_slice(&wide[2..]);
+        return Cow::Owned(PathBuf::from(OsString::from_wide(&pref)));
+    }
+
+    if wide.len() >= 2 && wide[1] == colon {
+        let mut pref: Vec<u16> = r"\\?\".encode_utf16().collect();
+        pref.extend_from_slice(&wide);
+        return Cow::Owned(PathBuf::from(OsString::from_wide(&pref)));
+    }
+
+    Cow::Owned(abs)
+}
+
+#[cfg(not(windows))]
+fn to_fs_path(path: &Path) -> Cow<'_, Path> {
+    Cow::Borrowed(path)
+}
+
 fn normalize_key(path: &Path) -> String {
     #[cfg(windows)]
     {
-        path.to_string_lossy().replace('/', "\\").to_lowercase()
+        let s = path.to_string_lossy().replace('/', "\\");
+        let trimmed = if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{rest}")
+        } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+            rest.to_string()
+        } else {
+            s
+        };
+        trimmed.to_lowercase()
     }
     #[cfg(not(windows))]
     {
@@ -68,6 +131,70 @@ fn normalize_key(path: &Path) -> String {
 fn is_same_extension(path: &Path, target_ext: &str) -> bool {
     path.extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case(target_ext))
+}
+
+fn clear_readonly(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    let mut perms = meta.permissions();
+    if !perms.readonly() {
+        return false;
+    }
+    perms.set_readonly(false);
+    fs::set_permissions(path, perms).is_ok()
+}
+
+fn remove_file_force(path: &Path) -> io::Result<()> {
+    let fs_path = to_fs_path(path);
+    match fs::remove_file(&fs_path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::PermissionDenied && clear_readonly(&fs_path) => {
+            fs::remove_file(&fs_path)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn format_utc_timestamp(unix_secs: u64) -> String {
+    let days = (unix_secs / 86_400) as i64;
+    let secs_of_day = unix_secs % 86_400;
+    let hour = secs_of_day / 3_600;
+    let minute = (secs_of_day % 3_600) / 60;
+    let second = secs_of_day % 60;
+
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    if month <= 2 {
+        year += 1;
+    }
+
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02} UTC")
+}
+
+fn current_utc_timestamp() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format_utc_timestamp(secs)
+}
+
+fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unexpected panic".to_string()
+    }
 }
 
 fn reserve_output_path(
@@ -93,7 +220,7 @@ fn reserve_output_path(
 
     loop {
         let key = normalize_key(&candidate);
-        if !candidate.exists() && !guard.contains(&key) {
+        if !to_fs_path(&candidate).exists() && !guard.contains(&key) {
             guard.insert(key);
             return candidate;
         }
@@ -103,7 +230,8 @@ fn reserve_output_path(
 }
 
 fn open_standard_image(file_path: &Path) -> Result<DynamicImage, Box<dyn Error>> {
-    let mut decoder = ImageReader::open(file_path)?
+    let fs_path = to_fs_path(file_path);
+    let mut decoder = ImageReader::open(&fs_path)?
         .with_guessed_format()?
         .into_decoder()?;
 
@@ -115,7 +243,7 @@ fn open_standard_image(file_path: &Path) -> Result<DynamicImage, Box<dyn Error>>
 }
 
 fn open_heic_image(file_path: &Path, lang: ResolvedLanguage) -> Result<DynamicImage, Box<dyn Error>> {
-    let bytes = fs::read(file_path)?;
+    let bytes = fs::read(to_fs_path(file_path))?;
     let ctx = HeifContext::read_from_bytes(&bytes)?;
     let handle = ctx.primary_image_handle()?;
 
@@ -215,6 +343,7 @@ fn encode_image_to_path(
     img: &DynamicImage,
     path: &Path,
     config: &AppConfig,
+    lang: ResolvedLanguage,
 ) -> Result<(), Box<dyn Error>> {
     let quality = config.quality.clamp(1, 100);
     let has_alpha = img.color().has_alpha();
@@ -240,6 +369,14 @@ fn encode_image_to_path(
             writer.flush()?;
         }
         OutputFormat::Webp => {
+            if img.width() > WEBP_MAX_DIMENSION || img.height() > WEBP_MAX_DIMENSION {
+                return Err(tr(
+                    lang,
+                    "WebP не поддерживает изображения больше 16383 px по стороне",
+                    "WebP does not support dimensions larger than 16383 px",
+                )
+                .into());
+            }
             let webp_data = if has_alpha {
                 let rgba = img.to_rgba8();
                 webp::Encoder::from_rgba(rgba.as_raw(), rgba.width(), rgba.height())
@@ -249,12 +386,24 @@ fn encode_image_to_path(
                 webp::Encoder::from_rgb(rgb.as_raw(), rgb.width(), rgb.height())
                     .encode(quality as f32)
             };
+            if webp_data.is_empty() {
+                return Err(tr(
+                    lang,
+                    "Кодировщик WebP вернул пустой результат",
+                    "WebP encoder returned empty data",
+                )
+                .into());
+            }
             fs::write(path, &*webp_data)?;
         }
         OutputFormat::Avif => {
             let file = File::create(path)?;
             let mut writer = BufWriter::new(file);
-            let encoder = AvifEncoder::new_with_speed_quality(&mut writer, 6, quality);
+            let encoder = AvifEncoder::new_with_speed_quality(
+                &mut writer,
+                AVIF_ENCODE_SPEED,
+                quality,
+            );
             if has_alpha {
                 img.to_rgba8().write_with_encoder(encoder)?;
             } else {
@@ -271,19 +420,29 @@ fn save_image_atomic(
     img: &DynamicImage,
     target_path: &Path,
     config: &AppConfig,
+    lang: ResolvedLanguage,
 ) -> Result<(), Box<dyn Error>> {
     let parent = target_path.parent().unwrap_or_else(|| Path::new(""));
     let seq = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
     let tmp_path = parent.join(format!(".imageresizej_tmp_{}_{}", std::process::id(), seq));
+    let fs_tmp = to_fs_path(&tmp_path);
+    let fs_target = to_fs_path(target_path);
 
-    if let Err(err) = encode_image_to_path(img, &tmp_path, config) {
-        let _ = fs::remove_file(&tmp_path);
+    if let Err(err) = encode_image_to_path(img, &fs_tmp, config, lang) {
+        let _ = fs::remove_file(&fs_tmp);
         return Err(err);
     }
 
-    if let Err(err) = fs::rename(&tmp_path, target_path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err.into());
+    if let Err(err) = fs::rename(&fs_tmp, &fs_target) {
+        let retry = if err.kind() == io::ErrorKind::PermissionDenied && clear_readonly(&fs_target) {
+            fs::rename(&fs_tmp, &fs_target)
+        } else {
+            Err(err)
+        };
+        if let Err(err) = retry {
+            let _ = fs::remove_file(&fs_tmp);
+            return Err(err.into());
+        }
     }
 
     Ok(())
@@ -294,8 +453,8 @@ fn process_single(
     config: &AppConfig,
     lang: ResolvedLanguage,
     reserved: &Mutex<HashSet<String>>,
-) -> Result<PathBuf, Box<dyn Error>> {
-    if !file_path.is_file() {
+) -> Result<Option<String>, Box<dyn Error>> {
+    if !to_fs_path(file_path).is_file() {
         return Err(tr(lang, "Файл не найден", "File not found").into());
     }
 
@@ -316,26 +475,39 @@ fn process_single(
     };
 
     let new_path = reserve_output_path(file_path, config, reserved);
-    save_image_atomic(&resized, &new_path, config)?;
+    save_image_atomic(&resized, &new_path, config, lang)?;
 
-    if config.delete_originals && normalize_key(file_path) != normalize_key(&new_path) {
-        let _ = fs::remove_file(file_path);
+    let mut warning = None;
+    if config.delete_originals
+        && normalize_key(file_path) != normalize_key(&new_path)
+        && let Err(err) = remove_file_force(file_path)
+    {
+        let msg = tr(
+            lang,
+            "Файл сохранён, но не удалось удалить оригинал",
+            "Saved output, but failed to delete original",
+        );
+        warning = Some(format!("{msg}: {err}"));
     }
 
-    Ok(new_path)
+    Ok(warning)
 }
 
 fn append_error_log(file_path: &Path, err_msg: &str, lang: ResolvedLanguage) -> Option<PathBuf> {
     let mut candidates = Vec::with_capacity(2);
-    if let Some(parent) = file_path.parent() {
+    if let Some(parent) = file_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
         candidates.push(parent.join("log.txt"));
     }
     candidates.push(AppConfig::webview_data_dir("logs").join("log.txt"));
 
+    let ts = current_utc_timestamp();
     let prefix = tr(lang, "Ошибка с файлом", "Error with file");
-    let line = format!("{prefix} {}: {err_msg}", file_path.display());
+    let line = format!("[{ts}] {prefix} {}: {err_msg}", file_path.display());
     for log_path in candidates {
-        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&log_path)
+        let fs_log = to_fs_path(&log_path);
+        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&fs_log)
             && writeln!(file, "{line}").is_ok()
         {
             return Some(log_path);
@@ -366,11 +538,21 @@ pub fn process_batch(paths: &[PathBuf], config: &AppConfig) -> BatchSummary {
     }
     let reserved = Mutex::new(initial_reserved);
 
-    let results: Vec<Result<PathBuf, (&Path, String)>> = unique_paths
+    let results: Vec<(&Path, Result<Option<String>, String>)> = unique_paths
         .par_iter()
         .map(|path| {
-            process_single(path, config, lang, &reserved)
-                .map_err(|e| (path.as_path(), e.to_string()))
+            let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+                process_single(path, config, lang, &reserved)
+            }));
+            let res = match outcome {
+                Ok(Ok(warning)) => Ok(warning),
+                Ok(Err(err)) => Err(err.to_string()),
+                Err(payload) => {
+                    let prefix = tr(lang, "Внутренняя ошибка", "Internal error");
+                    Err(format!("{prefix}: {}", panic_message(payload)))
+                }
+            };
+            (path.as_path(), res)
         })
         .collect();
 
@@ -378,15 +560,23 @@ pub fn process_batch(paths: &[PathBuf], config: &AppConfig) -> BatchSummary {
     let mut errors = Vec::new();
     let mut log_path = None;
 
-    for res in results {
+    for (path, res) in results {
         match res {
-            Ok(_) => succeeded += 1,
-            Err((path, err_msg)) => {
+            Ok(warning) => {
+                succeeded += 1;
+                if let Some(warn_msg) = warning {
+                    let written = append_error_log(path, &warn_msg, lang);
+                    if log_path.is_none() {
+                        log_path = written;
+                    }
+                }
+            }
+            Err(err_msg) => {
                 let written = append_error_log(path, &err_msg, lang);
                 if log_path.is_none() {
                     log_path = written;
                 }
-                errors.push(format!("{}: {}", path.display(), err_msg));
+                errors.push(format!("{}: {err_msg}", path.display()));
             }
         }
     }
@@ -398,5 +588,286 @@ pub fn process_batch(paths: &[PathBuf], config: &AppConfig) -> BatchSummary {
         elapsed: start.elapsed(),
         errors,
         log_path,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::Rgba;
+
+    static CORE_TEST_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    struct TempWorkDir {
+        path: PathBuf,
+    }
+
+    impl TempWorkDir {
+        fn new(label: &str) -> Self {
+            let seq = CORE_TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "imageresizej_core_test_{}_{}_{}",
+                label,
+                std::process::id(),
+                seq
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self { path }
+        }
+
+        fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl Drop for TempWorkDir {
+        fn drop(&mut self) {
+            #[cfg(windows)]
+            {
+                let mut stack = vec![self.path.clone()];
+                let mut dirs = Vec::new();
+                while let Some(dir) = stack.pop() {
+                    let fs_dir = force_verbatim(&dir);
+                    if let Ok(entries) = fs::read_dir(&fs_dir) {
+                        for entry in entries.flatten() {
+                            let child = dir.join(entry.file_name());
+                            let fs_child = force_verbatim(&child);
+                            if fs_child.is_dir() {
+                                stack.push(child);
+                            } else {
+                                let _ = clear_readonly(&fs_child);
+                                let _ = fs::remove_file(&fs_child);
+                            }
+                        }
+                    }
+                    dirs.push(dir);
+                }
+                for dir in dirs.into_iter().rev() {
+                    let _ = fs::remove_dir(force_verbatim(&dir));
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = fs::remove_dir_all(&self.path);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn force_verbatim(path: &Path) -> PathBuf {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+        let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        let wide: Vec<u16> = abs.as_os_str().encode_wide().collect();
+        let backslash = b'\\' as u16;
+        let qmark = b'?' as u16;
+        if wide.len() >= 4
+            && wide[0] == backslash
+            && wide[1] == backslash
+            && wide[2] == qmark
+            && wide[3] == backslash
+        {
+            return abs;
+        }
+        let mut pref: Vec<u16> = r"\\?\".encode_utf16().collect();
+        pref.extend_from_slice(&wide);
+        PathBuf::from(OsString::from_wide(&pref))
+    }
+
+    fn write_test_png(path: &Path, w: u32, h: u32) {
+        let img = RgbImage::from_pixel(w, h, Rgb([40, 120, 200]));
+        let fs_path = to_fs_path(path);
+        let file = File::create(&fs_path).unwrap();
+        let mut writer = BufWriter::new(file);
+        img.write_with_encoder(PngEncoder::new(&mut writer))
+            .unwrap();
+        writer.flush().unwrap();
+    }
+
+    #[test]
+    fn format_utc_timestamp_known_dates() {
+        assert_eq!(format_utc_timestamp(0), "1970-01-01 00:00:00 UTC");
+        assert_eq!(
+            format_utc_timestamp(1_709_210_096),
+            "2024-02-29 12:34:56 UTC"
+        );
+    }
+
+    #[test]
+    fn resize_and_no_upscale_behavior() {
+        let dir = TempWorkDir::new("resize");
+        let src = dir.path().join("sample.png");
+        write_test_png(&src, 400, 200);
+
+        let downscale_cfg = AppConfig {
+            format: OutputFormat::Png,
+            target_width: 200,
+            no_upscale: true,
+            delete_originals: false,
+            ..AppConfig::default()
+        };
+        let summary = process_batch(std::slice::from_ref(&src), &downscale_cfg);
+        assert_eq!(summary.succeeded, 1);
+        assert_eq!(summary.failed, 0);
+
+        let resized_path = dir.path().join("sample (1).png");
+        let resized = image::open(&resized_path).unwrap();
+        assert_eq!((resized.width(), resized.height()), (200, 100));
+
+        let no_up_cfg = AppConfig {
+            format: OutputFormat::Png,
+            target_width: 1024,
+            no_upscale: true,
+            delete_originals: false,
+            ..AppConfig::default()
+        };
+        let summary2 = process_batch(std::slice::from_ref(&src), &no_up_cfg);
+        assert_eq!(summary2.succeeded, 1);
+
+        let kept_path = dir.path().join("sample (2).png");
+        let kept = image::open(&kept_path).unwrap();
+        assert_eq!((kept.width(), kept.height()), (400, 200));
+    }
+
+    #[test]
+    fn flatten_alpha_to_white_on_jpg() {
+        let dir = TempWorkDir::new("alpha");
+        let src = dir.path().join("alpha.png");
+        let mut rgba = RgbaImage::new(2, 2);
+        rgba.put_pixel(0, 0, Rgba([0, 0, 0, 0]));
+        rgba.put_pixel(1, 0, Rgba([255, 0, 0, 255]));
+        rgba.put_pixel(0, 1, Rgba([0, 0, 0, 0]));
+        rgba.put_pixel(1, 1, Rgba([0, 0, 0, 0]));
+        rgba.save(&src).unwrap();
+
+        let cfg = AppConfig {
+            format: OutputFormat::Jpg,
+            target_width: 1024,
+            no_upscale: true,
+            quality: 100,
+            delete_originals: false,
+            ..AppConfig::default()
+        };
+        let summary = process_batch(&[src], &cfg);
+        assert_eq!(summary.succeeded, 1);
+
+        let out = image::open(dir.path().join("alpha.jpg")).unwrap().to_rgb8();
+        let bg = out.get_pixel(0, 0);
+        assert!(bg[0] >= 245 && bg[1] >= 245 && bg[2] >= 245);
+    }
+
+    #[test]
+    fn batch_collision_preserves_existing_files() {
+        let dir = TempWorkDir::new("collision");
+        let png = dir.path().join("photo.png");
+        let jpg = dir.path().join("photo.jpg");
+        write_test_png(&png, 100, 100);
+        RgbImage::from_pixel(100, 100, Rgb([10, 20, 30]))
+            .save(&jpg)
+            .unwrap();
+
+        let cfg = AppConfig {
+            format: OutputFormat::Jpg,
+            delete_originals: false,
+            ..AppConfig::default()
+        };
+        let summary = process_batch(&[png, jpg], &cfg);
+        assert_eq!(summary.succeeded, 2);
+        assert_eq!(summary.failed, 0);
+        assert!(dir.path().join("photo (1).jpg").is_file());
+        assert!(dir.path().join("photo (2).jpg").is_file());
+    }
+
+    #[test]
+    fn readonly_file_overwrite_in_place() {
+        let dir = TempWorkDir::new("readonly");
+        let jpg = dir.path().join("locked.jpg");
+        RgbImage::from_pixel(300, 150, Rgb([80, 90, 100]))
+            .save(&jpg)
+            .unwrap();
+
+        let mut perms = fs::metadata(&jpg).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&jpg, perms).unwrap();
+
+        let cfg = AppConfig {
+            format: OutputFormat::Jpg,
+            target_width: 120,
+            no_upscale: true,
+            delete_originals: true,
+            ..AppConfig::default()
+        };
+        let summary = process_batch(std::slice::from_ref(&jpg), &cfg);
+        assert_eq!(summary.succeeded, 1);
+        assert_eq!(summary.failed, 0);
+
+        let updated = image::open(&jpg).unwrap();
+        assert_eq!((updated.width(), updated.height()), (120, 60));
+    }
+
+    #[test]
+    fn webp_dimension_limit_returns_error_without_panic() {
+        let dir = TempWorkDir::new("webp_limit");
+        let out = dir.path().join("wide.webp");
+        let huge = DynamicImage::ImageRgb8(RgbImage::new(WEBP_MAX_DIMENSION + 1, 1));
+        let cfg = AppConfig {
+            format: OutputFormat::Webp,
+            ..AppConfig::default()
+        };
+
+        let err = encode_image_to_path(&huge, &out, &cfg, ResolvedLanguage::En).unwrap_err();
+        assert!(err.to_string().contains("16383"));
+        assert!(!out.exists());
+    }
+
+    #[test]
+    fn missing_file_writes_timestamped_log() {
+        let dir = TempWorkDir::new("missing_log");
+        let missing = dir.path().join("absent.png");
+        let cfg = AppConfig {
+            language: LanguageMode::En,
+            ..AppConfig::default()
+        };
+
+        let summary = process_batch(&[missing], &cfg);
+        assert_eq!(summary.succeeded, 0);
+        assert_eq!(summary.failed, 1);
+
+        let log_path = summary.log_path.expect("log_path should be set");
+        let log_text = fs::read_to_string(&log_path).unwrap();
+        assert!(log_text.contains("UTC]"));
+        assert!(log_text.contains("absent.png"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn long_path_processing_succeeds() {
+        let dir = TempWorkDir::new("longpath");
+        let mut deep = dir.path().to_path_buf();
+        for i in 0..8 {
+            deep.push(format!("segment_{i:02}_0123456789abcdef0123456789"));
+        }
+        fs::create_dir_all(to_fs_path(&deep)).unwrap();
+
+        let src = deep.join("deep_photo.png");
+        assert!(src.to_string_lossy().len() > 265);
+        write_test_png(&src, 320, 160);
+
+        let cfg = AppConfig {
+            format: OutputFormat::Jpg,
+            target_width: 160,
+            no_upscale: true,
+            delete_originals: true,
+            ..AppConfig::default()
+        };
+        let summary = process_batch(std::slice::from_ref(&src), &cfg);
+        assert_eq!(summary.succeeded, 1, "errors: {:?}", summary.errors);
+        assert_eq!(summary.failed, 0);
+
+        let out = deep.join("deep_photo.jpg");
+        assert!(to_fs_path(&out).is_file());
+        assert!(!to_fs_path(&src).exists());
     }
 }
