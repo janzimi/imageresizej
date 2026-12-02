@@ -1,5 +1,5 @@
 ﻿#define AppName "ImageResizerJ"
-#define AppVersion "0.3.4"
+#define AppVersion "0.4.0"
 #ifndef StageDir
   #define StageDir "C:\RustTarget\stage"
 #endif
@@ -31,8 +31,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 
 [CustomMessages]
-english.ShortcutComment=Image compression settings
-russian.ShortcutComment=Настройки сжатия изображений
+english.ShortcutComment=Image and PDF compression settings
+russian.ShortcutComment=Настройки сжатия изображений и PDF
 english.InstallCertMsg=Installing Explorer extension certificate...
 russian.InstallCertMsg=Установка сертификата расширения Проводника...
 english.RegisterMenuMsg=Registering Windows 11 context menu...

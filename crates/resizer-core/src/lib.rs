@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::error::Error;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufWriter, Read, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -37,6 +37,7 @@ pub struct BatchSummary {
     pub total: usize,
     pub succeeded: usize,
     pub failed: usize,
+    pub warnings: usize,
     pub elapsed: Duration,
     pub errors: Vec<String>,
     pub log_path: Option<PathBuf>,
@@ -46,6 +47,8 @@ pub struct BatchSummary {
 pub struct ToastPayload {
     pub succeeded: usize,
     pub failed: usize,
+    #[serde(default)]
+    pub warnings: usize,
     pub elapsed_ms: u64,
     pub format: OutputFormat,
     pub theme: ThemeMode,
@@ -364,13 +367,27 @@ fn open_heic_image(file_path: &Path, lang: ResolvedLanguage) -> Result<DynamicIm
     }
 }
 
+fn has_ftyp_signature(file_path: &Path) -> bool {
+    let Ok(mut file) = File::open(to_fs_path(file_path)) else {
+        return false;
+    };
+    let mut header = [0u8; 12];
+    file.read_exact(&mut header).is_ok() && &header[4..8] == b"ftyp"
+}
+
 fn open_any_image(file_path: &Path, lang: ResolvedLanguage) -> Result<DynamicImage, Box<dyn Error>> {
     match open_standard_image(file_path) {
         Ok(img) => Ok(img),
-        Err(std_err) => open_heic_image(file_path, lang).map_err(|heic_err| {
-            let prefix = tr(lang, "Не удалось открыть файл", "Failed to open file");
-            format!("{prefix} ({std_err}; HEIC: {heic_err})").into()
-        }),
+        Err(std_err) => {
+            if !has_ftyp_signature(file_path) {
+                let prefix = tr(lang, "Не удалось открыть файл", "Failed to open file");
+                return Err(format!("{prefix} ({std_err})").into());
+            }
+            open_heic_image(file_path, lang).map_err(|heic_err| {
+                let prefix = tr(lang, "Не удалось открыть файл", "Failed to open file");
+                format!("{prefix} ({std_err}; HEIC: {heic_err})").into()
+            })
+        }
     }
 }
 
@@ -562,7 +579,7 @@ fn process_single_pdf(
     let (tx, rx) = mpsc::sync_channel::<(PathBuf, DynamicImage)>(channel_cap);
     let mut output_dir: Option<PathBuf> = None;
 
-    std::thread::scope(|scope| {
+    let pipeline_res = std::thread::scope(|scope| {
         let consumer = scope.spawn(move || {
             rx.into_iter()
                 .par_bridge()
@@ -601,8 +618,7 @@ fn process_single_pdf(
                     };
                     dir.join(pdf::format_page_filename(&stem, page_num, total_pages, ext))
                 } else {
-                    let digits = total_pages.max(1).to_string().len().max(3);
-                    let page_stem = format!("{stem}_{page_num:0digits$}");
+                    let page_stem = pdf::format_page_stem(&stem, page_num, total_pages);
                     reserve_named_output_path(parent, &page_stem, ext, reserved)
                 };
 
@@ -621,7 +637,14 @@ fn process_single_pdf(
         };
 
         consume_res.and_then(|()| render_res.map(|_| ()))
-    })?;
+    });
+
+    if let Err(err) = pipeline_res {
+        if let Some(dir) = output_dir {
+            let _ = fs::remove_dir(to_fs_path(&dir));
+        }
+        return Err(err);
+    }
 
     let mut warning = None;
     if config.delete_pdf_originals
@@ -737,6 +760,7 @@ pub fn process_batch(paths: &[PathBuf], config: &AppConfig) -> BatchSummary {
     }
 
     let mut succeeded = 0;
+    let mut warnings = 0;
     let mut errors = Vec::new();
     let mut log_path = None;
 
@@ -745,6 +769,7 @@ pub fn process_batch(paths: &[PathBuf], config: &AppConfig) -> BatchSummary {
             Ok(warning) => {
                 succeeded += 1;
                 if let Some(warn_msg) = warning {
+                    warnings += 1;
                     let written = append_error_log(path, &warn_msg, lang);
                     if log_path.is_none() {
                         log_path = written;
@@ -765,6 +790,7 @@ pub fn process_batch(paths: &[PathBuf], config: &AppConfig) -> BatchSummary {
         total: unique_paths.len(),
         succeeded,
         failed: errors.len(),
+        warnings,
         elapsed: start.elapsed(),
         errors,
         log_path,
@@ -1060,6 +1086,38 @@ mod tests {
         assert!(dir.path().join("ok.jpg").is_file());
         assert!(broken_pdf.is_file());
         assert!(summary.log_path.is_some());
+    }
+
+    #[test]
+    fn ftyp_signature_check_skips_heif_fallback_for_plain_corrupted_files() {
+        let dir = TempWorkDir::new("ftyp");
+        let broken = dir.path().join("broken.jpg");
+        let fake_heic = dir.path().join("sample.heic");
+        let short_file = dir.path().join("short.bin");
+
+        fs::write(&broken, b"not a valid jpeg").unwrap();
+        fs::write(&fake_heic, b"\x00\x00\x00\x18ftypheic").unwrap();
+        fs::write(&short_file, b"ftyp").unwrap();
+
+        assert!(!has_ftyp_signature(&broken));
+        assert!(has_ftyp_signature(&fake_heic));
+        assert!(!has_ftyp_signature(&short_file));
+
+        let cfg = AppConfig {
+            language: LanguageMode::En,
+            ..AppConfig::default()
+        };
+        let summary = process_batch(&[broken], &cfg);
+        assert_eq!(summary.failed, 1);
+        assert_eq!(summary.warnings, 0);
+        assert!(!summary.errors[0].contains("HEIC:"));
+    }
+
+    #[test]
+    fn toast_payload_defaults_warnings_when_omitted() {
+        let json = r#"{"succeeded":3,"failed":0,"elapsed_ms":120,"format":"jpg","theme":"system","language":"en","log_path":null}"#;
+        let payload: ToastPayload = serde_json::from_str(json).unwrap();
+        assert_eq!(payload.warnings, 0);
     }
 
     #[cfg(windows)]

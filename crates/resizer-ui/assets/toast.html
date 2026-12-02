@@ -21,6 +21,8 @@
           Roboto, Helvetica, Arial, sans-serif;
 }
 
+:root[data-theme="light"] { color-scheme: light; }
+
 :root[data-theme="dark"] {
   color-scheme: dark;
   --card: rgba(28, 28, 30, 0.94);
@@ -151,8 +153,10 @@ const T = {
     log: "Лог",
     close: "Закрыть",
     doneWithErrors: "Готово с ошибками",
+    doneWithWarnings: "Готово с предупреждениями",
     failedTitle: "Ошибка обработки",
     errSub: (ok, fail, sec) => `Успешно: ${ok} · Ошибок: ${fail} (${sec} с)`,
+    warnSub: (ok, warn, sec) => `Сохранено: ${ok} · Предупреждений: ${warn} (${sec} с)`,
     doneTitle: (n) => `Готово · файлов: ${n}`,
     doneSub: (fmt, sec) => `Сохранено в ${fmt} за ${sec} с`
   },
@@ -160,8 +164,10 @@ const T = {
     log: "Log",
     close: "Close",
     doneWithErrors: "Done with errors",
+    doneWithWarnings: "Done with warnings",
     failedTitle: "Processing failed",
     errSub: (ok, fail, sec) => `Succeeded: ${ok} · Failed: ${fail} (${sec} s)`,
+    warnSub: (ok, warn, sec) => `Saved: ${ok} · Warnings: ${warn} (${sec} s)`,
     doneTitle: (n) => `Done · files: ${n}`,
     doneSub: (fmt, sec) => `Saved as ${fmt} in ${sec} s`
   }
@@ -178,14 +184,21 @@ btnLog.textContent = T.log;
 btnClose.title = T.close;
 
 const hasErrors = DATA.failed > 0;
+const hasWarnings = !hasErrors && (DATA.warnings || 0) > 0;
+const needsAttention = hasErrors || hasWarnings;
 const sec = (DATA.elapsed_ms / 1000).toFixed(DATA.elapsed_ms < 1000 ? 2 : 1);
 const fmt = String(DATA.format || "jpg").toUpperCase();
 
-if (hasErrors) {
+if (needsAttention) {
   badge.classList.add("warn");
   badge.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/></svg>';
-  title.textContent = DATA.succeeded > 0 ? T.doneWithErrors : T.failedTitle;
-  sub.textContent = T.errSub(DATA.succeeded, DATA.failed, sec);
+  if (hasErrors) {
+    title.textContent = DATA.succeeded > 0 ? T.doneWithErrors : T.failedTitle;
+    sub.textContent = T.errSub(DATA.succeeded, DATA.failed, sec);
+  } else {
+    title.textContent = T.doneWithWarnings;
+    sub.textContent = T.warnSub(DATA.succeeded, DATA.warnings, sec);
+  }
   if (DATA.log_path) {
     btnLog.hidden = false;
     btnLog.addEventListener("click", () => {
@@ -208,7 +221,7 @@ function closeToast() {
 
 function scheduleClose() {
   clearTimeout(timer);
-  timer = setTimeout(closeToast, hasErrors ? 6000 : 3500);
+  timer = setTimeout(closeToast, needsAttention ? 6000 : 3500);
 }
 
 btnClose.addEventListener("click", closeToast);

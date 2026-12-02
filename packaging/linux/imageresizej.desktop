@@ -2,9 +2,9 @@
 Type=Application
 Name=ImageResizerJ
 GenericName=Image Resizer
-GenericName[ru]=Быстрое сжатие изображений
-Comment=Fast batch image resizing and conversion
-Comment[ru]=Быстрое сжатие и конвертация изображений
+GenericName[ru]=Быстрое сжатие изображений и PDF
+Comment=Fast batch image and PDF resizing and conversion
+Comment[ru]=Быстрое сжатие и конвертация изображений и PDF
 Exec=/usr/bin/imageresizej
 Icon=imageresizej
 Terminal=false

@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::env;
+use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -192,7 +193,7 @@ fn build_webview(builder: WebViewBuilder<'_>, window: &Window) -> Option<WebView
 
 fn clamp_window_height(window: &Window, content_h: f64) -> f64 {
     let mut win_h = content_h.ceil().clamp(320.0, 920.0);
-    if let Some(monitor) = window.primary_monitor() {
+    if let Some(monitor) = window.current_monitor().or_else(|| window.primary_monitor()) {
         let scale = monitor.scale_factor();
         let screen_h = monitor.size().height as f64 / scale;
         win_h = win_h.min((screen_h - 56.0).max(320.0));
@@ -292,7 +293,9 @@ fn run_settings() {
                         let _ = ipc_proxy.send_event(UserEvent::Resize(height));
                     }
                     IpcMessage::Save { config } => {
-                        let _ = config.save();
+                        if let Err(e) = config.save() {
+                            log_ui_error(&format!("Config save error: {e}"));
+                        }
                     }
                     IpcMessage::Drag => {
                         let _ = ipc_proxy.send_event(UserEvent::Drag);
@@ -320,12 +323,12 @@ fn run_settings() {
 
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(4000));
-        let _ = proxy.send_event(UserEvent::FallbackReady(670.0));
+        let _ = proxy.send_event(UserEvent::FallbackReady(600.0));
     });
 
     let mut is_shown = false;
     let mut was_minimized = false;
-    let mut current_win_h = 670.0_f64;
+    let mut current_win_h = 600.0_f64;
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -540,12 +543,36 @@ fn run_toast(payload_json: &str) {
     });
 }
 
-fn main() {
-    let args: Vec<String> = env::args().collect();
-    if args.len() >= 3 && args[1] == "--toast" {
-        run_toast(&args[2]);
+#[derive(Debug, PartialEq, Eq)]
+enum UiMode {
+    Settings,
+    Toast(String),
+    ExitSilent,
+}
+
+fn parse_ui_mode<I>(mut args: I) -> UiMode
+where
+    I: Iterator<Item = OsString>,
+{
+    let _exe = args.next();
+    let Some(flag) = args.next() else {
+        return UiMode::Settings;
+    };
+    if flag == "--toast" {
+        match args.next().and_then(|v| v.into_string().ok()) {
+            Some(payload) => UiMode::Toast(payload),
+            None => UiMode::ExitSilent,
+        }
     } else {
-        run_settings();
+        UiMode::Settings
+    }
+}
+
+fn main() {
+    match parse_ui_mode(env::args_os()) {
+        UiMode::Toast(payload) => run_toast(&payload),
+        UiMode::Settings => run_settings(),
+        UiMode::ExitSilent => {}
     }
 }
 
@@ -579,5 +606,30 @@ mod tests {
 
         let close_msg: IpcMessage = serde_json::from_str(r#"{"type":"close"}"#).unwrap();
         assert!(matches!(close_msg, IpcMessage::Close));
+    }
+
+    #[test]
+    fn parse_ui_mode_handles_settings_and_toast() {
+        assert_eq!(
+            parse_ui_mode([OsString::from("imageresizej")].into_iter()),
+            UiMode::Settings
+        );
+        assert_eq!(
+            parse_ui_mode(
+                [
+                    OsString::from("imageresizej"),
+                    OsString::from("--toast"),
+                    OsString::from(r#"{"succeeded":1}"#),
+                ]
+                .into_iter()
+            ),
+            UiMode::Toast(r#"{"succeeded":1}"#.to_string())
+        );
+        assert_eq!(
+            parse_ui_mode(
+                [OsString::from("imageresizej"), OsString::from("--toast")].into_iter()
+            ),
+            UiMode::ExitSilent
+        );
     }
 }

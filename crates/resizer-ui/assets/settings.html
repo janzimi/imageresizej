@@ -15,6 +15,7 @@
   --text-3: #86868b;
   --hairline: rgba(0, 0, 0, 0.09);
   --win-border: rgba(0, 0, 0, 0.12);
+  --flag-border: rgba(0, 0, 0, 0.2);
   --row-hover: rgba(0, 0, 0, 0.025);
   --accent: #007aff;
   --accent-soft: rgba(0, 122, 255, 0.09);
@@ -44,6 +45,7 @@
   --text-3: #98989d;
   --hairline: rgba(255, 255, 255, 0.11);
   --win-border: rgba(255, 255, 255, 0.15);
+  --flag-border: rgba(255, 255, 255, 0.22);
   --row-hover: rgba(255, 255, 255, 0.045);
   --accent: #0a84ff;
   --accent-soft: rgba(10, 132, 255, 0.16);
@@ -70,6 +72,7 @@
     --text-3: #98989d;
     --hairline: rgba(255, 255, 255, 0.11);
     --win-border: rgba(255, 255, 255, 0.15);
+    --flag-border: rgba(255, 255, 255, 0.22);
     --row-hover: rgba(255, 255, 255, 0.045);
     --accent: #0a84ff;
     --accent-soft: rgba(10, 132, 255, 0.16);
@@ -163,7 +166,13 @@ html, body {
   font-size: 11.5px; color: var(--text-3);
 }
 
-.win-actions { display: flex; align-items: center; gap: 3px; flex-shrink: 0; }
+.win-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.title-sep {
+  width: 1px; height: 16px;
+  margin: 0 3px;
+  background: var(--hairline);
+  flex-shrink: 0;
+}
 .btn-win {
   width: 34px; height: 30px;
   border: none; border-radius: 8px;
@@ -172,12 +181,27 @@ html, body {
   cursor: pointer;
   transition: background-color 0.15s ease, color 0.15s ease, transform 0.1s ease;
 }
+.btn-tool { width: 32px; }
 .btn-win:hover { background: var(--fill); color: var(--text); }
 .btn-win.close:hover { background: var(--danger-soft); color: var(--danger); }
 .btn-win:active { transform: scale(0.9); }
-.btn-win svg {
+.btn-win svg.is-hidden { display: none; }
+.icon-win {
   width: 15px; height: 15px; fill: none;
   stroke: currentColor; stroke-width: 2.1; stroke-linecap: round;
+}
+.icon-theme {
+  width: 15px; height: 15px; fill: none;
+  stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round;
+}
+.icon-flag {
+  width: 18px; height: 12px;
+  display: block;
+}
+.flag-frame {
+  fill: none;
+  stroke: var(--flag-border);
+  stroke-width: 1;
 }
 
 .window-body {
@@ -274,10 +298,6 @@ html, body {
   padding: 2px; border-radius: 9px; background: var(--control);
   transition: background-color 0.25s ease;
 }
-.segmented-compact {
-  width: 176px;
-  flex-shrink: 0;
-}
 .segmented button {
   position: relative; z-index: 1; flex: 1;
   padding: 6px 0; border: none; border-radius: 7px;
@@ -293,7 +313,6 @@ html, body {
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
   transition: transform 0.26s cubic-bezier(0.34, 1.4, 0.64, 1), background-color 0.25s ease;
 }
-.segmented-3 .segmented-thumb { width: calc((100% - 4px) / 3); }
 
 .stepper {
   display: flex; align-items: center;
@@ -390,11 +409,64 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.14); }
         </div>
       </div>
       <div class="win-actions">
+        <button type="button" class="btn-win btn-tool" id="btn-lang">
+          <svg class="icon-flag" id="flag-ru" viewBox="0 0 24 16" aria-hidden="true">
+            <defs>
+              <clipPath id="clip-ru"><rect x="0.5" y="0.5" width="23" height="15" rx="2.5" /></clipPath>
+            </defs>
+            <g clip-path="url(#clip-ru)">
+              <rect x="0" y="0" width="24" height="5.5" fill="#ffffff" />
+              <rect x="0" y="5.33" width="24" height="5.5" fill="#0039a6" />
+              <rect x="0" y="10.67" width="24" height="5.5" fill="#d52b1e" />
+            </g>
+            <rect class="flag-frame" x="0.5" y="0.5" width="23" height="15" rx="2.5" />
+          </svg>
+          <svg class="icon-flag is-hidden" id="flag-us" viewBox="0 0 24 16" aria-hidden="true">
+            <defs>
+              <clipPath id="clip-us"><rect x="0.5" y="0.5" width="23" height="15" rx="2.5" /></clipPath>
+            </defs>
+            <g clip-path="url(#clip-us)">
+              <rect x="0" y="0" width="24" height="16" fill="#ffffff" />
+              <rect x="0" y="0" width="24" height="1.85" fill="#b22234" />
+              <rect x="0" y="3.55" width="24" height="1.8" fill="#b22234" />
+              <rect x="0" y="7.1" width="24" height="1.8" fill="#b22234" />
+              <rect x="0" y="10.65" width="24" height="1.8" fill="#b22234" />
+              <rect x="0" y="14.2" width="24" height="1.85" fill="#b22234" />
+              <rect x="0" y="0" width="11.2" height="8.9" fill="#3c3b6e" />
+              <circle cx="2.7" cy="2.3" r="0.72" fill="#ffffff" />
+              <circle cx="5.6" cy="2.3" r="0.72" fill="#ffffff" />
+              <circle cx="8.5" cy="2.3" r="0.72" fill="#ffffff" />
+              <circle cx="4.15" cy="4.45" r="0.72" fill="#ffffff" />
+              <circle cx="7.05" cy="4.45" r="0.72" fill="#ffffff" />
+              <circle cx="2.7" cy="6.6" r="0.72" fill="#ffffff" />
+              <circle cx="5.6" cy="6.6" r="0.72" fill="#ffffff" />
+              <circle cx="8.5" cy="6.6" r="0.72" fill="#ffffff" />
+            </g>
+            <rect class="flag-frame" x="0.5" y="0.5" width="23" height="15" rx="2.5" />
+          </svg>
+        </button>
+        <button type="button" class="btn-win btn-tool" id="btn-theme">
+          <svg class="icon-theme" id="icon-sun" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="4.2" />
+            <line x1="12" y1="2.5" x2="12" y2="5" />
+            <line x1="12" y1="19" x2="12" y2="21.5" />
+            <line x1="2.5" y1="12" x2="5" y2="12" />
+            <line x1="19" y1="12" x2="21.5" y2="12" />
+            <line x1="5.3" y1="5.3" x2="7.1" y2="7.1" />
+            <line x1="16.9" y1="16.9" x2="18.7" y2="18.7" />
+            <line x1="18.7" y1="5.3" x2="16.9" y2="7.1" />
+            <line x1="7.1" y1="16.9" x2="5.3" y2="18.7" />
+          </svg>
+          <svg class="icon-theme is-hidden" id="icon-moon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M20.2 14.4A8.2 8.2 0 1 1 9.6 3.8a6.6 6.6 0 0 0 10.6 10.6z" />
+          </svg>
+        </button>
+        <span class="title-sep" aria-hidden="true"></span>
         <button type="button" class="btn-win" id="btn-min" data-i18n-title="minimize">
-          <svg viewBox="0 0 24 24"><line x1="5" y1="12" x2="19" y2="12" /></svg>
+          <svg class="icon-win" viewBox="0 0 24 24"><line x1="5" y1="12" x2="19" y2="12" /></svg>
         </button>
         <button type="button" class="btn-win close" id="btn-close" data-i18n-title="close">
-          <svg viewBox="0 0 24 24"><line x1="6" y1="6" x2="18" y2="18" /><line x1="18" y1="6" x2="6" y2="18" /></svg>
+          <svg class="icon-win" viewBox="0 0 24 24"><line x1="6" y1="6" x2="18" y2="18" /><line x1="18" y1="6" x2="6" y2="18" /></svg>
         </button>
       </div>
     </header>
@@ -527,28 +599,6 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.14); }
               <span class="track"><span class="thumb"></span></span>
             </label>
           </div>
-
-          <div class="row">
-            <span class="row-title" data-i18n="languageTitle"></span>
-            <div class="segmented segmented-3 segmented-compact" id="lang-seg" role="radiogroup">
-              <div class="segmented-thumb" id="lang-thumb"></div>
-              <button type="button" data-val="auto" data-i18n="auto"></button>
-              <button type="button" data-val="ru">RU</button>
-              <button type="button" data-val="en">EN</button>
-            </div>
-          </div>
-
-          <div class="row row-stack">
-            <div class="row-head">
-              <span class="row-title" data-i18n="themeTitle"></span>
-            </div>
-            <div class="segmented segmented-3" id="theme-seg" role="radiogroup">
-              <div class="segmented-thumb" id="theme-thumb"></div>
-              <button type="button" data-val="system" data-i18n="auto"></button>
-              <button type="button" data-val="light" data-i18n="themeLight"></button>
-              <button type="button" data-val="dark" data-i18n="themeDark"></button>
-            </div>
-          </div>
         </div>
       </section>
 
@@ -567,6 +617,7 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.14); }
 const STATE = __INITIAL_STATE__;
 const config = STATE.config;
 if (!config.language) config.language = "auto";
+if (!config.theme) config.theme = "system";
 config.hint_dismissed = Boolean(config.hint_dismissed);
 config.pdf_multipage_folder = config.pdf_multipage_folder !== false;
 config.delete_pdf_originals = Boolean(config.delete_pdf_originals);
@@ -576,6 +627,10 @@ const I18N = {
     settings: "Настройки",
     minimize: "Свернуть",
     close: "Закрыть",
+    langToEn: "Русский · переключить на English",
+    langToRu: "English · переключить на Русский",
+    themeToDark: "Светлая тема · переключить на тёмную",
+    themeToLight: "Тёмная тема · переключить на светлую",
     hintTitle: "Как пользоваться",
     hintBody: "Нажмите ПКМ по фото или PDF в проводнике → «Сжать с ImageResizerJ».",
     hintDismiss: "Скрыть подсказку",
@@ -597,11 +652,6 @@ const I18N = {
     groupInterface: "Интерфейс",
     notifTitle: "Уведомления о завершении",
     notifCaption: "Всплывающая карточка в правом нижнем углу",
-    languageTitle: "Язык интерфейса",
-    themeTitle: "Тема оформления",
-    auto: "Авто",
-    themeLight: "Светлая",
-    themeDark: "Тёмная",
     saved: "Сохранено",
     hints: {
       jpg:  "Максимальная совместимость",
@@ -614,6 +664,10 @@ const I18N = {
     settings: "Settings",
     minimize: "Minimize",
     close: "Close",
+    langToEn: "Russian · switch to English",
+    langToRu: "English · switch to Russian",
+    themeToDark: "Light theme · switch to dark",
+    themeToLight: "Dark theme · switch to light",
     hintTitle: "How to use",
     hintBody: "Right-click images or PDFs in your file manager → \"Compress with ImageResizerJ\".",
     hintDismiss: "Hide tip",
@@ -635,11 +689,6 @@ const I18N = {
     groupInterface: "Interface",
     notifTitle: "Completion notifications",
     notifCaption: "Popup card in the bottom-right corner",
-    languageTitle: "Language",
-    themeTitle: "Appearance",
-    auto: "Auto",
-    themeLight: "Light",
-    themeDark: "Dark",
     saved: "Saved",
     hints: {
       jpg:  "Maximum compatibility",
@@ -650,16 +699,19 @@ const I18N = {
   }
 };
 
+const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
 const titlebar = document.getElementById("titlebar");
 const contentInner = document.getElementById("content-inner");
+const btnLang = document.getElementById("btn-lang");
+const flagRu = document.getElementById("flag-ru");
+const flagUs = document.getElementById("flag-us");
+const btnTheme = document.getElementById("btn-theme");
+const iconSun = document.getElementById("icon-sun");
+const iconMoon = document.getElementById("icon-moon");
 const hintBanner = document.getElementById("hint-banner");
 const btnHintClose = document.getElementById("btn-hint-close");
 const formatButtons = [...document.querySelectorAll("#format-seg button")];
-const langButtons = [...document.querySelectorAll("#lang-seg button")];
-const themeButtons = [...document.querySelectorAll("#theme-seg button")];
 const formatThumb = document.getElementById("format-thumb");
-const langThumb = document.getElementById("lang-thumb");
-const themeThumb = document.getElementById("theme-thumb");
 const formatHint = document.getElementById("format-hint");
 const qualityRow = document.getElementById("quality-row");
 const qualityRange = document.getElementById("quality-range");
@@ -682,6 +734,13 @@ let lastHeight = 0;
 function resolvedLang() {
   const raw = config.language === "auto" ? STATE.system_language : config.language;
   return raw === "ru" ? "ru" : "en";
+}
+
+function resolvedTheme() {
+  if (config.theme === "light" || config.theme === "dark") {
+    return config.theme;
+  }
+  return darkMedia.matches ? "dark" : "light";
 }
 
 function measureHeight() {
@@ -745,6 +804,7 @@ function updateQualitySlider() {
 
 function applyTranslations() {
   const lang = resolvedLang();
+  const theme = resolvedTheme();
   const t = I18N[lang];
   document.documentElement.lang = lang;
 
@@ -756,10 +816,29 @@ function applyTranslations() {
     const key = el.dataset.i18nTitle;
     if (key in t) el.title = t[key];
   });
+
+  btnLang.title = lang === "ru" ? t.langToEn : t.langToRu;
+  btnLang.setAttribute("aria-label", btnLang.title);
+  btnTheme.title = theme === "light" ? t.themeToDark : t.themeToLight;
+  btnTheme.setAttribute("aria-label", btnTheme.title);
   formatHint.textContent = t.hints[config.format] || "";
 }
 
 function applyUI() {
+  const lang = resolvedLang();
+  const theme = resolvedTheme();
+
+  if (config.theme === "system") {
+    document.documentElement.removeAttribute("data-theme");
+  } else {
+    document.documentElement.dataset.theme = config.theme;
+  }
+
+  flagRu.classList.toggle("is-hidden", lang !== "ru");
+  flagUs.classList.toggle("is-hidden", lang !== "en");
+  iconSun.classList.toggle("is-hidden", theme !== "light");
+  iconMoon.classList.toggle("is-hidden", theme !== "dark");
+
   applyTranslations();
   hintBanner.hidden = config.hint_dismissed;
 
@@ -767,19 +846,6 @@ function applyUI() {
   formatButtons.forEach((b, i) => b.setAttribute("aria-checked", i === fIdx ? "true" : "false"));
   formatThumb.style.transform = `translateX(${fIdx * 100}%)`;
   qualityRow.classList.toggle("row-disabled", config.format === "png");
-
-  const lIdx = Math.max(0, langButtons.findIndex(b => b.dataset.val === config.language));
-  langButtons.forEach((b, i) => b.setAttribute("aria-checked", i === lIdx ? "true" : "false"));
-  langThumb.style.transform = `translateX(${lIdx * 100}%)`;
-
-  const tIdx = Math.max(0, themeButtons.findIndex(b => b.dataset.val === config.theme));
-  themeButtons.forEach((b, i) => b.setAttribute("aria-checked", i === tIdx ? "true" : "false"));
-  themeThumb.style.transform = `translateX(${tIdx * 100}%)`;
-  if (config.theme === "system") {
-    document.documentElement.removeAttribute("data-theme");
-  } else {
-    document.documentElement.dataset.theme = config.theme;
-  }
 
   widthInput.value = config.target_width;
   noUpscale.checked = config.no_upscale;
@@ -789,6 +855,25 @@ function applyUI() {
   showNotif.checked = config.show_notifications;
   updateQualitySlider();
 }
+
+btnLang.addEventListener("click", () => {
+  config.language = resolvedLang() === "ru" ? "en" : "ru";
+  applyUI();
+  saveConfig();
+  syncHeight();
+});
+
+btnTheme.addEventListener("click", () => {
+  config.theme = resolvedTheme() === "dark" ? "light" : "dark";
+  applyUI();
+  saveConfig();
+});
+
+darkMedia.addEventListener("change", () => {
+  if (config.theme === "system") {
+    applyUI();
+  }
+});
 
 btnHintClose.addEventListener("click", () => {
   config.hint_dismissed = true;
@@ -802,19 +887,6 @@ formatButtons.forEach(btn => btn.addEventListener("click", () => {
   applyUI();
   saveConfig();
   syncHeight();
-}));
-
-langButtons.forEach(btn => btn.addEventListener("click", () => {
-  config.language = btn.dataset.val;
-  applyUI();
-  saveConfig();
-  syncHeight();
-}));
-
-themeButtons.forEach(btn => btn.addEventListener("click", () => {
-  config.theme = btn.dataset.val;
-  applyUI();
-  saveConfig();
 }));
 
 qualityRange.addEventListener("input", () => {

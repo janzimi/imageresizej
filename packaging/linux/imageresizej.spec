@@ -4,9 +4,9 @@
 %add_findprov_skiplist %_libdir/imageresizej/*
 
 Name:           imageresizej
-Version:        0.3.4
+Version:        0.4.0
 Release:        alt1
-Summary:        Fast batch image resizer and converter
+Summary:        Fast batch image and PDF resizer and converter
 License:        MIT
 Group:          Graphics
 ExclusiveArch:  x86_64
@@ -52,6 +52,11 @@ update-desktop-database -q /usr/share/applications &>/dev/null || :
 %_datadir/kio/servicemenus/imageresizej.desktop
 
 %changelog
+* Tue Dec 01 2026 Vladimir Piskov <1oblivka@mail.ru> 0.4.0-alt1
+- Add PDF to images conversion via PDFium with streaming parallel pipeline
+- Move language (RUS/USA SVG flags) and theme (sun/moon) toggles into titlebar
+- Improve error/warning reporting in notifications and harden shell/PDF edge cases
+
 * Sun Nov 29 2026 Vladimir Piskov <1oblivka@mail.ru> 0.3.4-alt1
 - Sync version with Windows 11 classic context menu fix
 

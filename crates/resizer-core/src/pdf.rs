@@ -30,7 +30,7 @@ pub fn compute_render_width(target_width: u32, page_w_pt: f32, page_h_pt: f32) -
         .min(SUPERSAMPLE_CAP)
         .max(target_w);
 
-    if page_w_pt > 0.0 && page_h_pt > 0.0 {
+    if page_w_pt.is_finite() && page_h_pt.is_finite() && page_w_pt > 0.0 && page_h_pt > 0.0 {
         let ratio = page_h_pt as f64 / page_w_pt as f64;
         let est_h = render_w as f64 * ratio;
         if est_h > MAX_RENDER_DIM as f64 {
@@ -41,14 +41,18 @@ pub fn compute_render_width(target_width: u32, page_w_pt: f32, page_h_pt: f32) -
     render_w.max(1)
 }
 
+pub fn format_page_stem(stem: &str, page_number: usize, total_pages: usize) -> String {
+    let digits = total_pages.max(1).to_string().len().max(3);
+    format!("{stem}_{page_number:0digits$}")
+}
+
 pub fn format_page_filename(
     stem: &str,
     page_number: usize,
     total_pages: usize,
     ext: &str,
 ) -> String {
-    let digits = total_pages.max(1).to_string().len().max(3);
-    format!("{stem}_{page_number:0digits$}.{ext}")
+    format!("{}.{ext}", format_page_stem(stem, page_number, total_pages))
 }
 
 pub fn pdfium_search_candidates() -> Vec<PathBuf> {
@@ -113,25 +117,20 @@ pub fn load_pdfium(lang: ResolvedLanguage) -> Result<Pdfium, String> {
     .to_string())
 }
 
-pub fn bitmap_to_rgb_image(
+pub fn rgba_bytes_to_rgb_image(
     width: usize,
     height: usize,
-    format: PdfBitmapFormat,
     raw: &[u8],
 ) -> Result<RgbImage, String> {
     if width == 0 || height == 0 {
         return Err("PDF page rendered to zero dimensions".to_string());
     }
-
-    let bpp = match format {
-        PdfBitmapFormat::BGRA | PdfBitmapFormat::BGRx => 4usize,
-        PdfBitmapFormat::BGR => 3usize,
-        PdfBitmapFormat::Gray => 1usize,
-        _ => return Err(format!("Unsupported PDFium bitmap format: {format:?}")),
-    };
+    let width_u32 = u32::try_from(width).map_err(|_| "PDF bitmap width exceeds u32".to_string())?;
+    let height_u32 =
+        u32::try_from(height).map_err(|_| "PDF bitmap height exceeds u32".to_string())?;
 
     let row_bytes = width
-        .checked_mul(bpp)
+        .checked_mul(4)
         .ok_or_else(|| "PDF bitmap row size overflow".to_string())?;
     if !raw.len().is_multiple_of(height) {
         return Err("Invalid PDF bitmap buffer size".to_string());
@@ -149,34 +148,34 @@ pub fn bitmap_to_rgb_image(
 
     for y in 0..height {
         let row = &raw[y * stride..y * stride + row_bytes];
-        match format {
-            PdfBitmapFormat::BGRA | PdfBitmapFormat::BGRx => {
-                for px in row.chunks_exact(4) {
-                    out.push(px[2]);
-                    out.push(px[1]);
-                    out.push(px[0]);
-                }
+        for px in row.chunks_exact(4) {
+            let a = px[3] as u16;
+            if a == 255 {
+                out.push(px[0]);
+                out.push(px[1]);
+                out.push(px[2]);
+            } else {
+                let inv_a = 255 - a;
+                out.push(((px[0] as u16 * a + 255 * inv_a + 127) / 255) as u8);
+                out.push(((px[1] as u16 * a + 255 * inv_a + 127) / 255) as u8);
+                out.push(((px[2] as u16 * a + 255 * inv_a + 127) / 255) as u8);
             }
-            PdfBitmapFormat::BGR => {
-                for px in row.chunks_exact(3) {
-                    out.push(px[2]);
-                    out.push(px[1]);
-                    out.push(px[0]);
-                }
-            }
-            PdfBitmapFormat::Gray => {
-                for &g in row {
-                    out.push(g);
-                    out.push(g);
-                    out.push(g);
-                }
-            }
-            _ => unreachable!(),
         }
     }
 
-    RgbImage::from_raw(width as u32, height as u32, out)
+    RgbImage::from_raw(width_u32, height_u32, out)
         .ok_or_else(|| "Failed to build RGB image from PDF bitmap".to_string())
+}
+
+fn format_open_error(err: &PdfiumError, lang: ResolvedLanguage) -> String {
+    if matches!(
+        err,
+        PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError)
+    ) {
+        return tr(lang, "PDF защищён паролем", "PDF is password-protected").to_string();
+    }
+    let prefix = tr(lang, "Не удалось открыть PDF", "Failed to open PDF");
+    format!("{prefix}: {err}")
 }
 
 pub fn render_pdf_pages<F>(
@@ -196,10 +195,7 @@ where
 
     let document = pdfium
         .load_pdf_from_byte_slice(&bytes, None)
-        .map_err(|e| {
-            let prefix = tr(lang, "Не удалось открыть PDF", "Failed to open PDF");
-            format!("{prefix}: {e}")
-        })?;
+        .map_err(|e| format_open_error(&e, lang))?;
 
     let total_pages = document.pages().len() as usize;
     if total_pages == 0 {
@@ -210,6 +206,7 @@ where
         let render_w = compute_render_width(target_width, page.width().value, page.height().value);
         let config = PdfRenderConfig::new()
             .set_target_width(render_w as Pixels)
+            .set_maximum_height(MAX_RENDER_DIM as Pixels)
             .set_clear_color(PdfColor::WHITE);
 
         let bitmap = page.render_with_config(&config).map_err(|e| {
@@ -225,11 +222,8 @@ where
             .map_err(|_| "Invalid PDF bitmap width".to_string())?;
         let height = usize::try_from(bitmap.height())
             .map_err(|_| "Invalid PDF bitmap height".to_string())?;
-        let format = bitmap
-            .format()
-            .map_err(|e| format!("Failed to read PDF bitmap format: {e}"))?;
-        let raw = bitmap.as_raw_bytes();
-        let rgb = bitmap_to_rgb_image(width, height, format, &raw)?;
+        let raw = bitmap.as_rgba_bytes();
+        let rgb = rgba_bytes_to_rgb_image(width, height, &raw)?;
 
         on_page(idx + 1, total_pages, DynamicImage::ImageRgb8(rgb))?;
     }
@@ -274,20 +268,29 @@ mod tests {
     }
 
     #[test]
-    fn bitmap_to_rgb_image_converts_bgra_bgr_and_gray() {
-        let bgra = [30u8, 20, 10, 255, 60, 50, 40, 255];
-        let img = bitmap_to_rgb_image(2, 1, PdfBitmapFormat::BGRA, &bgra).unwrap();
+    fn rgba_bytes_to_rgb_image_preserves_rgb_and_blends_alpha() {
+        let rgba = [10u8, 20, 30, 255, 0, 0, 0, 0];
+        let img = rgba_bytes_to_rgb_image(2, 1, &rgba).unwrap();
         assert_eq!(img.get_pixel(0, 0).0, [10, 20, 30]);
-        assert_eq!(img.get_pixel(1, 0).0, [40, 50, 60]);
+        assert_eq!(img.get_pixel(1, 0).0, [255, 255, 255]);
+    }
 
-        let bgr_padded = [30u8, 20, 10, 0, 60, 50, 40, 0];
-        let img2 = bitmap_to_rgb_image(1, 2, PdfBitmapFormat::BGR, &bgr_padded).unwrap();
-        assert_eq!(img2.get_pixel(0, 0).0, [10, 20, 30]);
-        assert_eq!(img2.get_pixel(0, 1).0, [40, 50, 60]);
+    #[test]
+    fn compute_render_width_handles_non_finite_page_size() {
+        assert_eq!(compute_render_width(1024, f32::NAN, 842.0), 2048);
+        assert_eq!(compute_render_width(1024, 595.0, f32::INFINITY), 2048);
+    }
 
-        let gray = [128u8, 200];
-        let img3 = bitmap_to_rgb_image(2, 1, PdfBitmapFormat::Gray, &gray).unwrap();
-        assert_eq!(img3.get_pixel(0, 0).0, [128, 128, 128]);
-        assert_eq!(img3.get_pixel(1, 0).0, [200, 200, 200]);
+    #[test]
+    fn format_open_error_localizes_password_error() {
+        let err = PdfiumError::PdfiumLibraryInternalError(PdfiumInternalError::PasswordError);
+        assert_eq!(
+            format_open_error(&err, ResolvedLanguage::Ru),
+            "PDF защищён паролем"
+        );
+        assert_eq!(
+            format_open_error(&err, ResolvedLanguage::En),
+            "PDF is password-protected"
+        );
     }
 }

@@ -46,6 +46,20 @@ fn show_toast(payload: &ToastPayload) {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn escape_notification_markup(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 #[cfg(target_os = "linux")]
 fn show_toast(payload: &ToastPayload) {
     use notify_rust::{Notification, Timeout, Urgency};
@@ -84,6 +98,31 @@ fn show_toast(payload: &ToastPayload) {
             body.push_str(&format!("\n{label}: {log}"));
         }
         (title, body, 6000, Urgency::Critical)
+    } else if payload.warnings > 0 {
+        let title = if is_ru {
+            "Готово с предупреждениями"
+        } else {
+            "Done with warnings"
+        }
+        .to_string();
+
+        let mut body = if is_ru {
+            format!(
+                "Сохранено: {} · Предупреждений: {} ({sec} с)",
+                payload.succeeded, payload.warnings
+            )
+        } else {
+            format!(
+                "Saved: {} · Warnings: {} ({sec} s)",
+                payload.succeeded, payload.warnings
+            )
+        };
+
+        if let Some(log) = &payload.log_path {
+            let label = if is_ru { "Лог" } else { "Log" };
+            body.push_str(&format!("\n{label}: {log}"));
+        }
+        (title, body, 6000, Urgency::Normal)
     } else {
         let fmt = payload.format.extension().to_uppercase();
         let (title, body) = if is_ru {
@@ -100,10 +139,11 @@ fn show_toast(payload: &ToastPayload) {
         (title, body, 3500, Urgency::Normal)
     };
 
+    let escaped_body = escape_notification_markup(&body);
     let _ = Notification::new()
         .appname("ImageResizerJ")
         .summary(&title)
-        .body(&body)
+        .body(&escaped_body)
         .icon("imageresizej")
         .urgency(urgency)
         .timeout(Timeout::Milliseconds(timeout_ms))
@@ -175,6 +215,7 @@ fn main() {
         let payload = ToastPayload {
             succeeded: summary.succeeded,
             failed: summary.failed,
+            warnings: summary.warnings,
             elapsed_ms: summary.elapsed.as_millis() as u64,
             format: config.format,
             theme: config.theme,
@@ -255,5 +296,13 @@ mod tests {
     fn from_file_without_argument_exits_silently() {
         let args = vec![OsString::from("--from-file")];
         assert_eq!(resolve_input(args), WorkerInput::ExitSilent);
+    }
+
+    #[test]
+    fn escape_notification_markup_escapes_special_chars() {
+        assert_eq!(
+            escape_notification_markup("Log: /home/Photos & <Scans>/log.txt"),
+            "Log: /home/Photos &amp; &lt;Scans&gt;/log.txt"
+        );
     }
 }

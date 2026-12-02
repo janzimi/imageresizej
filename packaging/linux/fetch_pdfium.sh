@@ -26,11 +26,12 @@ CACHE_DIR="$TARGET_DIR/pdfium/linux-${PDFIUM_ARCH}"
 LIB_PATH="$CACHE_DIR/libpdfium.so"
 
 if [[ ! -f "$LIB_PATH" ]]; then
-    URL="https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-linux-${PDFIUM_ARCH}.tgz"
+    PDFIUM_TAG="${IMAGERESIZEJ_PDFIUM_TAG:-chromium/8193}"
+    URL="https://github.com/bblanchon/pdfium-binaries/releases/download/${PDFIUM_TAG}/pdfium-linux-${PDFIUM_ARCH}.tgz"
     TMP_DIR="$(mktemp -d)"
     trap 'rm -rf "$TMP_DIR"' EXIT
 
-    echo "Downloading pdfium-linux-${PDFIUM_ARCH}.tgz..." >&2
+    echo "Downloading pdfium-linux-${PDFIUM_ARCH}.tgz (${PDFIUM_TAG})..." >&2
     curl -fsSL -o "$TMP_DIR/pdfium.tgz" "$URL"
     tar -xzf "$TMP_DIR/pdfium.tgz" -C "$TMP_DIR"
 

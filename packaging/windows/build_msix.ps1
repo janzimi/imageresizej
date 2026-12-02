@@ -7,7 +7,8 @@ $ReleaseDir = Join-Path $TargetDir "release"
 $StageDir = Join-Path $TargetDir "stage"
 
 $SparseDir = "$PSScriptRoot\sparse"
-$AssetsDir = "$SparseDir\Assets"
+$SparseStageDir = Join-Path $StageDir "sparse_tmp"
+$SparseStageAssets = Join-Path $SparseStageDir "Assets"
 $PfxPath = if ($env:IMAGERESIZEJ_PFX) { $env:IMAGERESIZEJ_PFX } else { "C:\Keys\ImageResizerJ.pfx" }
 $MsixPath = "$StageDir\ImageResizerJ.msix"
 
@@ -60,7 +61,6 @@ $IconPath = Join-Path $Root "assets\icon.ico"
 if (-not (Test-Path $IconPath)) {
     throw "Icon not found: $IconPath"
 }
-New-Item -ItemType Directory -Force $AssetsDir | Out-Null
 
 function Save-IconPng([string]$SrcIco, [string]$OutPng, [int]$Size) {
     $ico = New-Object System.Drawing.Icon($SrcIco, $Size, $Size)
@@ -82,10 +82,6 @@ function Save-IconPng([string]$SrcIco, [string]$OutPng, [int]$Size) {
         if ($ico) { $ico.Dispose() }
     }
 }
-
-Save-IconPng $IconPath "$AssetsDir\StoreLogo.png" 50
-Save-IconPng $IconPath "$AssetsDir\Square44x44Logo.png" 44
-Save-IconPng $IconPath "$AssetsDir\Square150x150Logo.png" 150
 
 $PfxDir = Split-Path -Parent $PfxPath
 New-Item -ItemType Directory -Force $PfxDir | Out-Null
@@ -119,8 +115,9 @@ if (-not (Test-Path $PdfiumDll)) {
     if ($env:IMAGERESIZEJ_PDFIUM_DLL) {
         throw "PDFium DLL not found at IMAGERESIZEJ_PDFIUM_DLL: $PdfiumDll"
     }
-    $PdfiumUrl = "https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-win-x64.tgz"
-    Write-Host "Downloading pdfium-win-x64.tgz..." -ForegroundColor Cyan
+    $PdfiumTag = if ($env:IMAGERESIZEJ_PDFIUM_TAG) { $env:IMAGERESIZEJ_PDFIUM_TAG } else { "chromium/8193" }
+    $PdfiumUrl = "https://github.com/bblanchon/pdfium-binaries/releases/download/$PdfiumTag/pdfium-win-x64.tgz"
+    Write-Host "Downloading pdfium-win-x64.tgz ($PdfiumTag)..." -ForegroundColor Cyan
     New-Item -ItemType Directory -Force $PdfiumCacheDir | Out-Null
     $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("imageresizej_pdfium_" + [guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Force $tmpDir | Out-Null
@@ -155,8 +152,19 @@ try {
 }
 
 Write-Host "Packing ImageResizerJ.msix..." -ForegroundColor Cyan
-& $MakeAppx pack /o /d $SparseDir /nv /p $MsixPath
-if ($LASTEXITCODE -ne 0) { throw "makeappx.exe failed" }
+Remove-Item $SparseStageDir -Recurse -Force -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force $SparseStageAssets | Out-Null
+try {
+    Copy-Item "$SparseDir\AppxManifest.xml" "$SparseStageDir\AppxManifest.xml" -Force
+    Save-IconPng $IconPath "$SparseStageAssets\StoreLogo.png" 50
+    Save-IconPng $IconPath "$SparseStageAssets\Square44x44Logo.png" 44
+    Save-IconPng $IconPath "$SparseStageAssets\Square150x150Logo.png" 150
+
+    & $MakeAppx pack /o /d $SparseStageDir /nv /p $MsixPath
+    if ($LASTEXITCODE -ne 0) { throw "makeappx.exe failed" }
+} finally {
+    Remove-Item $SparseStageDir -Recurse -Force -ErrorAction SilentlyContinue
+}
 
 Write-Host "Signing ImageResizerJ.msix..." -ForegroundColor Cyan
 & $SignTool sign /fd SHA256 /f $PfxPath /p $CertPass $MsixPath

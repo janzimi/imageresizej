@@ -67,20 +67,41 @@ pub fn detect_system_language() -> ResolvedLanguage {
     }
 }
 
-#[cfg(not(windows))]
-pub fn detect_system_language() -> ResolvedLanguage {
-    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-        if let Ok(val) = std::env::var(key)
-            && !val.is_empty()
-        {
-            return if val.to_ascii_lowercase().starts_with("ru") {
-                ResolvedLanguage::Ru
-            } else {
-                ResolvedLanguage::En
-            };
+#[cfg(any(not(windows), test))]
+fn detect_locale_from_env<F>(get_var: F) -> ResolvedLanguage
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let parse_tag = |tag: &str| {
+        if tag.trim().to_ascii_lowercase().starts_with("ru") {
+            ResolvedLanguage::Ru
+        } else {
+            ResolvedLanguage::En
+        }
+    };
+
+    if let Some(lc_all) = get_var("LC_ALL").filter(|v| !v.trim().is_empty()) {
+        return parse_tag(&lc_all);
+    }
+
+    if let Some(language) = get_var("LANGUAGE")
+        && let Some(first) = language.split(':').map(str::trim).find(|s| !s.is_empty())
+    {
+        return parse_tag(first);
+    }
+
+    for key in ["LC_MESSAGES", "LANG"] {
+        if let Some(val) = get_var(key).filter(|v| !v.trim().is_empty()) {
+            return parse_tag(&val);
         }
     }
+
     ResolvedLanguage::En
+}
+
+#[cfg(not(windows))]
+pub fn detect_system_language() -> ResolvedLanguage {
+    detect_locale_from_env(|key| std::env::var(key).ok())
 }
 
 impl LanguageMode {
@@ -342,5 +363,22 @@ mod tests {
         assert!(cfg.delete_originals);
         assert!(cfg.pdf_multipage_folder);
         assert!(!cfg.delete_pdf_originals);
+    }
+
+    #[test]
+    fn detect_locale_respects_kde_language_list() {
+        let kde_ru = |k: &str| match k {
+            "LANGUAGE" => Some("ru_RU:en_US".to_string()),
+            "LANG" => Some("en_US.UTF-8".to_string()),
+            _ => None,
+        };
+        assert_eq!(detect_locale_from_env(kde_ru), ResolvedLanguage::Ru);
+
+        let lc_all_override = |k: &str| match k {
+            "LC_ALL" => Some("C.UTF-8".to_string()),
+            "LANGUAGE" => Some("ru_RU:en_US".to_string()),
+            _ => None,
+        };
+        assert_eq!(detect_locale_from_env(lc_all_override), ResolvedLanguage::En);
     }
 }

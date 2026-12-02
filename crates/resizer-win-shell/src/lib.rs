@@ -91,6 +91,16 @@ fn alloc_pwstr(text: &str) -> Result<PWSTR> {
     Ok(PWSTR(ptr))
 }
 
+unsafe fn take_co_task_os_string(pwstr: PWSTR) -> Option<OsString> {
+    if pwstr.is_null() {
+        return None;
+    }
+    let wide = unsafe { pwstr.as_wide() };
+    let text = OsString::from_wide(wide);
+    unsafe { CoTaskMemFree(Some(pwstr.0 as *const c_void)) };
+    Some(text)
+}
+
 fn dll_dir() -> Option<PathBuf> {
     let raw = DLL_HMODULE.load(Ordering::Relaxed);
     if raw == 0 {
@@ -131,9 +141,10 @@ fn selection_is_pdf_only(psiitemarray: Option<&IShellItemArray>) -> bool {
         let Ok(pwstr) = (unsafe { item.GetDisplayName(SIGDN_PARENTRELATIVEPARSING) }) else {
             return false;
         };
-        let name = String::from_utf16_lossy(unsafe { pwstr.as_wide() });
-        unsafe { CoTaskMemFree(Some(pwstr.0 as *const c_void)) };
-        if !is_pdf_name(&name) {
+        let Some(name) = (unsafe { take_co_task_os_string(pwstr) }) else {
+            return false;
+        };
+        if !is_pdf_name(&name.to_string_lossy()) {
             return false;
         }
     }
@@ -210,11 +221,10 @@ impl IExplorerCommand_Impl for ImageResizerCommand_Impl {
         let mut paths = Vec::with_capacity(count as usize);
         for i in 0..count {
             let item = unsafe { items.GetItemAt(i)? };
-            if let Ok(pwstr) = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) } {
-                let wide = unsafe { pwstr.as_wide() };
-                let path = PathBuf::from(OsString::from_wide(wide));
-                unsafe { CoTaskMemFree(Some(pwstr.0 as *const c_void)) };
-                paths.push(path);
+            if let Ok(pwstr) = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }
+                && let Some(os_path) = unsafe { take_co_task_os_string(pwstr) }
+            {
+                paths.push(PathBuf::from(os_path));
             }
         }
 
@@ -427,5 +437,14 @@ mod tests {
         let wrong = GUID::from_u128(1);
         let hr_wrong = unsafe { DllGetClassObject(&wrong, &IClassFactory::IID, &mut out) };
         assert_eq!(hr_wrong, CLASS_E_CLASSNOTAVAILABLE);
+    }
+
+    #[test]
+    fn take_co_task_os_string_handles_null_and_allocated_pwstr() {
+        assert_eq!(unsafe { take_co_task_os_string(PWSTR::null()) }, None);
+
+        let allocated = alloc_pwstr("scan_01.pdf").unwrap();
+        let extracted = unsafe { take_co_task_os_string(allocated) };
+        assert_eq!(extracted, Some(OsString::from("scan_01.pdf")));
     }
 }

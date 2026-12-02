@@ -2945,7 +2945,7 @@ dependencies = [
 
 [[package]]
 name = "resizer-core"
-version = "0.3.4"
+version = "0.4.0"
 dependencies = [
  "directories",
  "image",
@@ -2959,7 +2959,7 @@ dependencies = [
 
 [[package]]
 name = "resizer-ui"
-version = "0.3.4"
+version = "0.4.0"
 dependencies = [
  "image",
  "resizer-core",
@@ -2972,7 +2972,7 @@ dependencies = [
 
 [[package]]
 name = "resizer-win-shell"
-version = "0.3.4"
+version = "0.4.0"
 dependencies = [
  "windows 0.58.0",
  "windows-core 0.58.0",
@@ -2980,7 +2980,7 @@ dependencies = [
 
 [[package]]
 name = "resizer-worker"
-version = "0.3.4"
+version = "0.4.0"
 dependencies = [
  "notify-rust",
  "resizer-core",
