@@ -154,24 +154,50 @@ const T = {
     close: "Закрыть",
     doneWithErrors: "Готово с ошибками",
     doneWithWarnings: "Готово с предупреждениями",
+    pdfNotReduced: "Размер PDF не уменьшился",
     failedTitle: "Ошибка обработки",
     errSub: (ok, fail, sec) => `Успешно: ${ok} · Ошибок: ${fail} (${sec} с)`,
     warnSub: (ok, warn, sec) => `Сохранено: ${ok} · Предупреждений: ${warn} (${sec} с)`,
+    pdfSkippedSub: (warn, sec) => `Пропущено: ${warn} (${sec} с)`,
     doneTitle: (n) => `Готово · файлов: ${n}`,
-    doneSub: (fmt, sec) => `Сохранено в ${fmt} за ${sec} с`
+    doneSub: (fmt, sec) => `Сохранено в ${fmt} за ${sec} с`,
+    pdfDoneTitle: (n) => `PDF сжат · файлов: ${n}`,
+    pdfDoneSub: (savings, sec) => savings ? `${savings} · ${sec} с` : `Сохранено в PDF за ${sec} с`,
+    units: ["Б", "КБ", "МБ", "ГБ"]
   },
   en: {
     log: "Log",
     close: "Close",
     doneWithErrors: "Done with errors",
     doneWithWarnings: "Done with warnings",
+    pdfNotReduced: "PDF size not reduced",
     failedTitle: "Processing failed",
     errSub: (ok, fail, sec) => `Succeeded: ${ok} · Failed: ${fail} (${sec} s)`,
     warnSub: (ok, warn, sec) => `Saved: ${ok} · Warnings: ${warn} (${sec} s)`,
+    pdfSkippedSub: (warn, sec) => `Skipped: ${warn} (${sec} s)`,
     doneTitle: (n) => `Done · files: ${n}`,
-    doneSub: (fmt, sec) => `Saved as ${fmt} in ${sec} s`
+    doneSub: (fmt, sec) => `Saved as ${fmt} in ${sec} s`,
+    pdfDoneTitle: (n) => `PDF compressed · files: ${n}`,
+    pdfDoneSub: (savings, sec) => savings ? `${savings} · ${sec} s` : `Saved as PDF in ${sec} s`,
+    units: ["B", "KB", "MB", "GB"]
   }
 }[lang];
+
+function formatBytes(bytes) {
+  const KB = 1024;
+  const MB = 1024 * 1024;
+  const GB = 1024 * 1024 * 1024;
+  if (bytes >= GB) return `${(bytes / GB).toFixed(2)} ${T.units[3]}`;
+  if (bytes >= MB) return `${(bytes / MB).toFixed(1)} ${T.units[2]}`;
+  if (bytes >= KB) return `${Math.round(bytes / KB)} ${T.units[1]}`;
+  return `${bytes} ${T.units[0]}`;
+}
+
+function formatSizeSavings(before, after) {
+  if (!before || after >= before) return null;
+  const pct = Math.round(((before - after) / before) * 100);
+  return `${formatBytes(before)} → ${formatBytes(after)} (-${pct}%)`;
+}
 
 const card = document.getElementById("card");
 const badge = document.getElementById("badge");
@@ -183,6 +209,7 @@ const btnClose = document.getElementById("btn-close");
 btnLog.textContent = T.log;
 btnClose.title = T.close;
 
+const isPdfCompress = DATA.mode === "pdf_compress";
 const hasErrors = DATA.failed > 0;
 const hasWarnings = !hasErrors && (DATA.warnings || 0) > 0;
 const needsAttention = hasErrors || hasWarnings;
@@ -195,6 +222,9 @@ if (needsAttention) {
   if (hasErrors) {
     title.textContent = DATA.succeeded > 0 ? T.doneWithErrors : T.failedTitle;
     sub.textContent = T.errSub(DATA.succeeded, DATA.failed, sec);
+  } else if (isPdfCompress && DATA.succeeded === 0) {
+    title.textContent = T.pdfNotReduced;
+    sub.textContent = T.pdfSkippedSub(DATA.warnings, sec);
   } else {
     title.textContent = T.doneWithWarnings;
     sub.textContent = T.warnSub(DATA.succeeded, DATA.warnings, sec);
@@ -205,6 +235,11 @@ if (needsAttention) {
       window.ipc.postMessage(JSON.stringify({ type: "open_log", path: DATA.log_path }));
     });
   }
+} else if (isPdfCompress) {
+  badge.innerHTML = '<svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>';
+  const savings = formatSizeSavings(DATA.bytes_before || 0, DATA.bytes_after || 0);
+  title.textContent = T.pdfDoneTitle(DATA.succeeded);
+  sub.textContent = T.pdfDoneSub(savings, sec);
 } else {
   badge.innerHTML = '<svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>';
   title.textContent = T.doneTitle(DATA.succeeded);
@@ -221,7 +256,8 @@ function closeToast() {
 
 function scheduleClose() {
   clearTimeout(timer);
-  timer = setTimeout(closeToast, needsAttention ? 6000 : 3500);
+  const duration = needsAttention ? 6000 : (isPdfCompress ? 4000 : 3500);
+  timer = setTimeout(closeToast, duration);
 }
 
 btnClose.addEventListener("click", closeToast);

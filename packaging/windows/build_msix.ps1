@@ -61,6 +61,14 @@ $IconPath = Join-Path $Root "assets\icon.ico"
 if (-not (Test-Path $IconPath)) {
     throw "Icon not found: $IconPath"
 }
+$PdfIconPath = Join-Path $Root "assets\icon-pdf.ico"
+if (-not (Test-Path $PdfIconPath)) {
+    throw "PDF icon not found: $PdfIconPath"
+}
+$PdfMenuIconPath = Join-Path $Root "assets\icon-pdf-menu.ico"
+if (-not (Test-Path $PdfMenuIconPath)) {
+    throw "PDF menu icon not found: $PdfMenuIconPath"
+}
 
 function Save-IconPng([string]$SrcIco, [string]$OutPng, [int]$Size) {
     $ico = New-Object System.Drawing.Icon($SrcIco, $Size, $Size)
@@ -80,6 +88,85 @@ function Save-IconPng([string]$SrcIco, [string]$OutPng, [int]$Size) {
         if ($dstBmp) { $dstBmp.Dispose() }
         if ($srcBmp) { $srcBmp.Dispose() }
         if ($ico) { $ico.Dispose() }
+    }
+}
+
+function Save-FluentPdfMenuPng([string]$OutPng, [int]$Size, [bool]$LightTheme) {
+    $bmp = $null
+    $g = $null
+    $docPath = $null
+    $pen = $null
+    $accentBrush = $null
+    try {
+        $bmp = New-Object System.Drawing.Bitmap($Size, $Size)
+        $g = [System.Drawing.Graphics]::FromImage($bmp)
+        $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
+        $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+        $g.Clear([System.Drawing.Color]::Transparent)
+
+        $k = [single]($Size / 100.0)
+        $strokeColor = if ($LightTheme) {
+            [System.Drawing.Color]::FromArgb(255, 0x24, 0x24, 0x24)
+        } else {
+            [System.Drawing.Color]::FromArgb(255, 0xF3, 0xF3, 0xF3)
+        }
+        $accentColor = if ($LightTheme) {
+            [System.Drawing.Color]::FromArgb(255, 0xD3, 0x2F, 0x2F)
+        } else {
+            [System.Drawing.Color]::FromArgb(255, 0xFF, 0x52, 0x52)
+        }
+
+        $x = [single](18.0 * $k)
+        $y = [single](8.0 * $k)
+        $right = [single](82.0 * $k)
+        $bottom = [single](92.0 * $k)
+        $r = [single](9.0 * $k)
+        $d = [single]($r * 2.0)
+        $f = [single](22.0 * $k)
+
+        $accentBrush = New-Object System.Drawing.SolidBrush($accentColor)
+
+        $foldCorner = [System.Drawing.PointF[]]@(
+            [System.Drawing.PointF]::new([single]($right - $f), $y),
+            [System.Drawing.PointF]::new($right, [single]($y + $f)),
+            [System.Drawing.PointF]::new([single]($right - $f), [single]($y + $f))
+        )
+        $g.FillPolygon($accentBrush, $foldCorner)
+
+        $topArrow = [System.Drawing.PointF[]]@(
+            [System.Drawing.PointF]::new([single](33.0 * $k), [single](38.0 * $k)),
+            [System.Drawing.PointF]::new([single](67.0 * $k), [single](38.0 * $k)),
+            [System.Drawing.PointF]::new([single](50.0 * $k), [single](56.0 * $k))
+        )
+        $botArrow = [System.Drawing.PointF[]]@(
+            [System.Drawing.PointF]::new([single](33.0 * $k), [single](80.0 * $k)),
+            [System.Drawing.PointF]::new([single](67.0 * $k), [single](80.0 * $k)),
+            [System.Drawing.PointF]::new([single](50.0 * $k), [single](62.0 * $k))
+        )
+        $g.FillPolygon($accentBrush, $topArrow)
+        $g.FillPolygon($accentBrush, $botArrow)
+
+        $docPath = New-Object System.Drawing.Drawing2D.GraphicsPath
+        $docPath.AddArc($x, $y, $d, $d, [single]180.0, [single]90.0)
+        $docPath.AddLine([single]($x + $r), $y, [single]($right - $f), $y)
+        $docPath.AddLine([single]($right - $f), $y, $right, [single]($y + $f))
+        $docPath.AddLine($right, [single]($y + $f), $right, [single]($bottom - $r))
+        $docPath.AddArc([single]($right - $d), [single]($bottom - $d), $d, $d, [single]0.0, [single]90.0)
+        $docPath.AddArc($x, [single]($bottom - $d), $d, $d, [single]90.0, [single]90.0)
+        $docPath.CloseFigure()
+
+        $strokeWidth = [single][Math]::Max(1.25, 7.5 * $k)
+        $pen = New-Object System.Drawing.Pen($strokeColor, $strokeWidth)
+        $pen.LineJoin = [System.Drawing.Drawing2D.LineJoin]::Round
+        $g.DrawPath($pen, $docPath)
+
+        $bmp.Save($OutPng, [System.Drawing.Imaging.ImageFormat]::Png)
+    } finally {
+        if ($pen) { $pen.Dispose() }
+        if ($docPath) { $docPath.Dispose() }
+        if ($accentBrush) { $accentBrush.Dispose() }
+        if ($g) { $g.Dispose() }
+        if ($bmp) { $bmp.Dispose() }
     }
 }
 
@@ -140,6 +227,8 @@ Copy-Item "$ReleaseDir\imageresizej.exe" $StageDir -Force
 Copy-Item "$ReleaseDir\resizer-worker.exe" $StageDir -Force
 Copy-Item "$ReleaseDir\resizer_win_shell.dll" $StageDir -Force
 Copy-Item $PdfiumDll "$StageDir\pdfium.dll" -Force
+Copy-Item $PdfIconPath "$StageDir\icon-pdf.ico" -Force
+Copy-Item $PdfMenuIconPath "$StageDir\icon-pdf-menu.ico" -Force
 
 $pfxCert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($PfxPath, $CertPass)
 try {

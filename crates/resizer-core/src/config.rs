@@ -124,6 +124,9 @@ pub struct AppConfig {
     pub delete_originals: bool,
     pub pdf_multipage_folder: bool,
     pub delete_pdf_originals: bool,
+    pub pdf_compress_dpi: u32,
+    pub pdf_compress_quality: u8,
+    pub pdf_compress_replace: bool,
     pub theme: ThemeMode,
     pub language: LanguageMode,
     pub show_notifications: bool,
@@ -140,6 +143,9 @@ impl Default for AppConfig {
             delete_originals: true,
             pdf_multipage_folder: true,
             delete_pdf_originals: false,
+            pdf_compress_dpi: 144,
+            pdf_compress_quality: 75,
+            pdf_compress_replace: false,
             theme: ThemeMode::System,
             language: LanguageMode::Auto,
             show_notifications: true,
@@ -156,6 +162,8 @@ impl AppConfig {
     pub fn normalized(mut self) -> Self {
         self.target_width = self.target_width.max(1);
         self.quality = self.quality.clamp(1, 100);
+        self.pdf_compress_dpi = self.pdf_compress_dpi.clamp(36, 600);
+        self.pdf_compress_quality = self.pdf_compress_quality.clamp(1, 100);
         self
     }
 
@@ -363,6 +371,34 @@ mod tests {
         assert!(cfg.delete_originals);
         assert!(cfg.pdf_multipage_folder);
         assert!(!cfg.delete_pdf_originals);
+        assert_eq!(cfg.pdf_compress_dpi, 144);
+        assert_eq!(cfg.pdf_compress_quality, 75);
+        assert!(!cfg.pdf_compress_replace);
+    }
+
+    #[test]
+    fn pdf_compress_bounds_are_normalized() {
+        let dir = TestDir::new("pdf_compress_bounds");
+        let cfg_path = dir.path().join("config.json");
+
+        fs::write(
+            &cfg_path,
+            "{\"pdf_compress_dpi\": 0, \"pdf_compress_quality\": 0}",
+        )
+        .unwrap();
+        let low = AppConfig::load_or_create_at(&cfg_path);
+        assert_eq!(low.pdf_compress_dpi, 36);
+        assert_eq!(low.pdf_compress_quality, 1);
+
+        fs::write(
+            &cfg_path,
+            "{\"pdf_compress_dpi\": 2400, \"pdf_compress_quality\": 250, \"pdf_compress_replace\": true}",
+        )
+        .unwrap();
+        let high = AppConfig::load_or_create_at(&cfg_path);
+        assert_eq!(high.pdf_compress_dpi, 600);
+        assert_eq!(high.pdf_compress_quality, 100);
+        assert!(high.pdf_compress_replace);
     }
 
     #[test]

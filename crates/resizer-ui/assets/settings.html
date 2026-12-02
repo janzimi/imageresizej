@@ -281,10 +281,17 @@ html, body {
   transition: background-color 0.15s ease, opacity 0.2s ease;
 }
 .row:hover { background: var(--row-hover); }
-.row:not(:first-child)::before {
+.row:not(:first-child)::before,
+.tab-panel > .row::before {
   content: ""; position: absolute; top: 0; left: 14px; right: 0;
   height: 1px; background: var(--hairline);
 }
+.row-tabs {
+  min-height: 0;
+  padding: 8px 14px;
+}
+.row-tabs:hover { background: transparent; }
+.tab-panel[hidden] { display: none; }
 .row-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .row-title { font-size: 13.5px; font-weight: 500; }
 .row-caption { font-size: 11.5px; color: var(--text-3); }
@@ -294,10 +301,12 @@ html, body {
 .row-disabled { opacity: 0.42; pointer-events: none; }
 
 .segmented {
+  --seg-count: 4;
   position: relative; display: flex; width: 100%;
   padding: 2px; border-radius: 9px; background: var(--control);
   transition: background-color 0.25s ease;
 }
+.segmented-2 { --seg-count: 2; }
 .segmented button {
   position: relative; z-index: 1; flex: 1;
   padding: 6px 0; border: none; border-radius: 7px;
@@ -305,10 +314,11 @@ html, body {
   font-size: 12.5px; font-weight: 600; color: var(--text-2);
   cursor: pointer; transition: color 0.2s;
 }
-.segmented button[aria-checked="true"] { color: var(--text); }
+.segmented button[aria-checked="true"],
+.segmented button[aria-selected="true"] { color: var(--text); }
 .segmented-thumb {
   position: absolute; top: 2px; left: 2px;
-  width: calc((100% - 4px) / 4); height: calc(100% - 4px);
+  width: calc((100% - 4px) / var(--seg-count)); height: calc(100% - 4px);
   border-radius: 7px; background: var(--card);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
   transition: transform 0.26s cubic-bezier(0.34, 1.4, 0.64, 1), background-color 0.25s ease;
@@ -328,13 +338,14 @@ html, body {
 .step-btn:hover { background: var(--fill); }
 .step-btn:active { transform: scale(0.88); }
 .step-value { display: flex; align-items: baseline; justify-content: center; gap: 3px; padding: 0 5px; }
-#width-input {
+.stepper input[type="number"] {
   width: 50px; border: none; background: transparent; text-align: center;
   font-family: inherit; font-size: 14px; font-weight: 600; color: var(--text);
   outline: none; user-select: text; font-variant-numeric: tabular-nums;
 }
-#width-input::-webkit-outer-spin-button,
-#width-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+#pdf-dpi-input { width: 42px; }
+.stepper input[type="number"]::-webkit-outer-spin-button,
+.stepper input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 .step-unit { font-size: 11.5px; color: var(--text-2); }
 
 input[type="range"] {
@@ -562,26 +573,72 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.14); }
       <section class="group">
         <h2 class="group-title" data-i18n="groupPdf"></h2>
         <div class="card">
-          <div class="row">
-            <div class="row-text">
-              <span class="row-title" data-i18n="pdfFolderTitle"></span>
-              <span class="row-caption" data-i18n="pdfFolderCaption"></span>
+          <div class="row row-tabs">
+            <div class="segmented segmented-2" id="pdf-tab-seg" role="tablist">
+              <div class="segmented-thumb" id="pdf-tab-thumb"></div>
+              <button type="button" role="tab" data-tab="images" aria-selected="true" data-i18n="pdfTabImages"></button>
+              <button type="button" role="tab" data-tab="compress" aria-selected="false" data-i18n="pdfTabCompress"></button>
             </div>
-            <label class="switch">
-              <input type="checkbox" id="pdf-multipage-folder" />
-              <span class="track"><span class="thumb"></span></span>
-            </label>
           </div>
 
-          <div class="row">
-            <div class="row-text">
-              <span class="row-title" data-i18n="deletePdfTitle"></span>
-              <span class="row-caption" data-i18n="deletePdfCaption"></span>
+          <div class="tab-panel" id="pdf-panel-images" role="tabpanel">
+            <div class="row">
+              <div class="row-text">
+                <span class="row-title" data-i18n="pdfFolderTitle"></span>
+                <span class="row-caption" data-i18n="pdfFolderCaption"></span>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="pdf-multipage-folder" />
+                <span class="track"><span class="thumb"></span></span>
+              </label>
             </div>
-            <label class="switch">
-              <input type="checkbox" id="delete-pdf-originals" />
-              <span class="track"><span class="thumb"></span></span>
-            </label>
+
+            <div class="row">
+              <div class="row-text">
+                <span class="row-title" data-i18n="deletePdfTitle"></span>
+                <span class="row-caption" data-i18n="deletePdfCaption"></span>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="delete-pdf-originals" />
+                <span class="track"><span class="thumb"></span></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="tab-panel" id="pdf-panel-compress" role="tabpanel" hidden>
+            <div class="row">
+              <div class="row-text">
+                <span class="row-title" data-i18n="pdfDpiTitle"></span>
+                <span class="row-caption" data-i18n="pdfDpiCaption"></span>
+              </div>
+              <div class="stepper">
+                <button type="button" class="step-btn" id="pdf-dpi-minus">−</button>
+                <div class="step-value">
+                  <input type="number" id="pdf-dpi-input" min="36" max="600" value="144" />
+                  <span class="step-unit">DPI</span>
+                </div>
+                <button type="button" class="step-btn" id="pdf-dpi-plus">+</button>
+              </div>
+            </div>
+
+            <div class="row row-stack">
+              <div class="row-head">
+                <span class="row-title" data-i18n="pdfQualityTitle"></span>
+                <span class="row-value" id="pdf-quality-val">75%</span>
+              </div>
+              <input type="range" id="pdf-quality-range" min="25" max="100" step="1" value="75" />
+            </div>
+
+            <div class="row">
+              <div class="row-text">
+                <span class="row-title" data-i18n="pdfReplaceTitle"></span>
+                <span class="row-caption" id="pdf-replace-caption"></span>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="pdf-compress-replace" />
+                <span class="track"><span class="thumb"></span></span>
+              </label>
+            </div>
           </div>
         </div>
       </section>
@@ -621,6 +678,9 @@ if (!config.theme) config.theme = "system";
 config.hint_dismissed = Boolean(config.hint_dismissed);
 config.pdf_multipage_folder = config.pdf_multipage_folder !== false;
 config.delete_pdf_originals = Boolean(config.delete_pdf_originals);
+config.pdf_compress_dpi = Number(config.pdf_compress_dpi) || 144;
+config.pdf_compress_quality = Number(config.pdf_compress_quality) || 75;
+config.pdf_compress_replace = Boolean(config.pdf_compress_replace);
 
 const I18N = {
   ru: {
@@ -632,7 +692,7 @@ const I18N = {
     themeToDark: "Светлая тема · переключить на тёмную",
     themeToLight: "Тёмная тема · переключить на светлую",
     hintTitle: "Как пользоваться",
-    hintBody: "Нажмите ПКМ по фото или PDF в проводнике → «Сжать с ImageResizerJ».",
+    hintBody: "Нажмите ПКМ по фото или PDF в проводнике и выберите действие ImageResizerJ.",
     hintDismiss: "Скрыть подсказку",
     groupFormat: "Формат и качество",
     outputFormat: "Формат сохранения",
@@ -645,10 +705,17 @@ const I18N = {
     deleteOrigTitle: "Удалять оригиналы",
     deleteOrigCaption: "Если выключено — сохраняется копия рядом",
     groupPdf: "PDF-документы",
+    pdfTabImages: "В изображения",
+    pdfTabCompress: "Сжатие PDF",
     pdfFolderTitle: "Многостраничный PDF в папку",
     pdfFolderCaption: "Если выключено — страницы сохраняются рядом с файлом",
     deletePdfTitle: "Удалять исходные PDF",
     deletePdfCaption: "Удалять документ после сохранения всех страниц",
+    pdfDpiTitle: "Разрешение изображений",
+    pdfDpiCaption: "Текст в PDF сохраняется выделяемым",
+    pdfQualityTitle: "Качество картинок в PDF",
+    pdfReplaceTitle: "Заменять исходный PDF",
+    pdfReplaceCaption: (dpi, q) => `Если выключено — копия рядом (*_${dpi}_${q}.pdf)`,
     groupInterface: "Интерфейс",
     notifTitle: "Уведомления о завершении",
     notifCaption: "Всплывающая карточка в правом нижнем углу",
@@ -669,7 +736,7 @@ const I18N = {
     themeToDark: "Light theme · switch to dark",
     themeToLight: "Dark theme · switch to light",
     hintTitle: "How to use",
-    hintBody: "Right-click images or PDFs in your file manager → \"Compress with ImageResizerJ\".",
+    hintBody: "Right-click images or PDFs in your file manager and pick an ImageResizerJ action.",
     hintDismiss: "Hide tip",
     groupFormat: "Format & Quality",
     outputFormat: "Output format",
@@ -682,10 +749,17 @@ const I18N = {
     deleteOrigTitle: "Delete originals",
     deleteOrigCaption: "When off, saves a copy alongside",
     groupPdf: "PDF Documents",
+    pdfTabImages: "To Images",
+    pdfTabCompress: "Compress PDF",
     pdfFolderTitle: "Multi-page PDF into folder",
     pdfFolderCaption: "When off, saves pages alongside the PDF",
     deletePdfTitle: "Delete original PDFs",
     deletePdfCaption: "Remove document after saving all pages",
+    pdfDpiTitle: "Image resolution",
+    pdfDpiCaption: "Selectable text in PDF is preserved",
+    pdfQualityTitle: "PDF image quality",
+    pdfReplaceTitle: "Replace original PDF",
+    pdfReplaceCaption: (dpi, q) => `When off, saves copy alongside (*_${dpi}_${q}.pdf)`,
     groupInterface: "Interface",
     notifTitle: "Completion notifications",
     notifCaption: "Popup card in the bottom-right corner",
@@ -719,8 +793,17 @@ const qualityVal = document.getElementById("quality-val");
 const widthInput = document.getElementById("width-input");
 const noUpscale = document.getElementById("no-upscale");
 const deleteOrig = document.getElementById("delete-originals");
+const pdfTabButtons = [...document.querySelectorAll("#pdf-tab-seg button")];
+const pdfTabThumb = document.getElementById("pdf-tab-thumb");
+const pdfPanelImages = document.getElementById("pdf-panel-images");
+const pdfPanelCompress = document.getElementById("pdf-panel-compress");
 const pdfMultipageFolder = document.getElementById("pdf-multipage-folder");
 const deletePdfOrig = document.getElementById("delete-pdf-originals");
+const pdfDpiInput = document.getElementById("pdf-dpi-input");
+const pdfQualityRange = document.getElementById("pdf-quality-range");
+const pdfQualityVal = document.getElementById("pdf-quality-val");
+const pdfCompressReplace = document.getElementById("pdf-compress-replace");
+const pdfReplaceCaption = document.getElementById("pdf-replace-caption");
 const showNotif = document.getElementById("show-notifications");
 const toastEl = document.getElementById("toast");
 
@@ -730,6 +813,7 @@ cfgEl.title = STATE.config_path;
 
 let readySent = false;
 let lastHeight = 0;
+let activePdfTab = "images";
 
 function resolvedLang() {
   const raw = config.language === "auto" ? STATE.system_language : config.language;
@@ -765,9 +849,18 @@ document.getElementById("btn-min").addEventListener("click", () => {
   window.ipc.postMessage(JSON.stringify({ type: "minimize" }));
 });
 function closeWindow() {
-  const parsed = Math.max(64, Math.min(10000, Math.round(Number(widthInput.value)) || config.target_width));
-  if (parsed !== config.target_width) {
-    config.target_width = parsed;
+  let dirty = false;
+  const parsedW = Math.max(64, Math.min(10000, Math.round(Number(widthInput.value)) || config.target_width));
+  if (parsedW !== config.target_width) {
+    config.target_width = parsedW;
+    dirty = true;
+  }
+  const parsedDpi = Math.max(36, Math.min(600, Math.round(Number(pdfDpiInput.value)) || config.pdf_compress_dpi));
+  if (parsedDpi !== config.pdf_compress_dpi) {
+    config.pdf_compress_dpi = parsedDpi;
+    dirty = true;
+  }
+  if (dirty) {
     window.ipc.postMessage(JSON.stringify({ type: "save", config }));
   }
   window.ipc.postMessage(JSON.stringify({ type: "close" }));
@@ -802,6 +895,33 @@ function updateQualitySlider() {
   qualityVal.textContent = config.quality + "%";
 }
 
+function updatePdfReplaceCaption() {
+  const t = I18N[resolvedLang()];
+  pdfReplaceCaption.textContent = t.pdfReplaceCaption(
+    config.pdf_compress_dpi,
+    config.pdf_compress_quality
+  );
+}
+
+function updatePdfQualitySlider() {
+  const min = Number(pdfQualityRange.min);
+  const max = Number(pdfQualityRange.max);
+  const rawPct = ((config.pdf_compress_quality - min) / (max - min)) * 100;
+  const pct = Math.max(0, Math.min(100, rawPct));
+  pdfQualityRange.value = Math.max(min, Math.min(max, config.pdf_compress_quality));
+  pdfQualityRange.style.setProperty("--fill-pos", pct + "%");
+  pdfQualityVal.textContent = config.pdf_compress_quality + "%";
+  updatePdfReplaceCaption();
+}
+
+function applyPdfTab() {
+  const idx = activePdfTab === "compress" ? 1 : 0;
+  pdfTabButtons.forEach((b, i) => b.setAttribute("aria-selected", i === idx ? "true" : "false"));
+  pdfTabThumb.style.transform = `translateX(${idx * 100}%)`;
+  pdfPanelImages.hidden = idx !== 0;
+  pdfPanelCompress.hidden = idx !== 1;
+}
+
 function applyTranslations() {
   const lang = resolvedLang();
   const theme = resolvedTheme();
@@ -822,6 +942,7 @@ function applyTranslations() {
   btnTheme.title = theme === "light" ? t.themeToDark : t.themeToLight;
   btnTheme.setAttribute("aria-label", btnTheme.title);
   formatHint.textContent = t.hints[config.format] || "";
+  updatePdfReplaceCaption();
 }
 
 function applyUI() {
@@ -847,13 +968,18 @@ function applyUI() {
   formatThumb.style.transform = `translateX(${fIdx * 100}%)`;
   qualityRow.classList.toggle("row-disabled", config.format === "png");
 
+  applyPdfTab();
+
   widthInput.value = config.target_width;
   noUpscale.checked = config.no_upscale;
   deleteOrig.checked = config.delete_originals;
   pdfMultipageFolder.checked = config.pdf_multipage_folder;
   deletePdfOrig.checked = config.delete_pdf_originals;
+  pdfDpiInput.value = config.pdf_compress_dpi;
+  pdfCompressReplace.checked = config.pdf_compress_replace;
   showNotif.checked = config.show_notifications;
   updateQualitySlider();
+  updatePdfQualitySlider();
 }
 
 btnLang.addEventListener("click", () => {
@@ -889,11 +1015,24 @@ formatButtons.forEach(btn => btn.addEventListener("click", () => {
   syncHeight();
 }));
 
+pdfTabButtons.forEach(btn => btn.addEventListener("click", () => {
+  if (activePdfTab === btn.dataset.tab) return;
+  activePdfTab = btn.dataset.tab;
+  applyPdfTab();
+  syncHeight();
+}));
+
 qualityRange.addEventListener("input", () => {
   config.quality = Number(qualityRange.value);
   updateQualitySlider();
 });
 qualityRange.addEventListener("change", saveConfig);
+
+pdfQualityRange.addEventListener("input", () => {
+  config.pdf_compress_quality = Number(pdfQualityRange.value);
+  updatePdfQualitySlider();
+});
+pdfQualityRange.addEventListener("change", saveConfig);
 
 function setWidth(val) {
   config.target_width = Math.max(64, Math.min(10000, Math.round(val) || 1024));
@@ -904,10 +1043,21 @@ document.getElementById("w-minus").addEventListener("click", () => setWidth(conf
 document.getElementById("w-plus").addEventListener("click", () => setWidth(config.target_width + 128));
 widthInput.addEventListener("change", () => setWidth(Number(widthInput.value)));
 
+function setPdfDpi(val) {
+  config.pdf_compress_dpi = Math.max(36, Math.min(600, Math.round(val) || 144));
+  pdfDpiInput.value = config.pdf_compress_dpi;
+  updatePdfReplaceCaption();
+  saveConfig();
+}
+document.getElementById("pdf-dpi-minus").addEventListener("click", () => setPdfDpi(config.pdf_compress_dpi - 24));
+document.getElementById("pdf-dpi-plus").addEventListener("click", () => setPdfDpi(config.pdf_compress_dpi + 24));
+pdfDpiInput.addEventListener("change", () => setPdfDpi(Number(pdfDpiInput.value)));
+
 noUpscale.addEventListener("change", () => { config.no_upscale = noUpscale.checked; saveConfig(); });
 deleteOrig.addEventListener("change", () => { config.delete_originals = deleteOrig.checked; saveConfig(); });
 pdfMultipageFolder.addEventListener("change", () => { config.pdf_multipage_folder = pdfMultipageFolder.checked; saveConfig(); });
 deletePdfOrig.addEventListener("change", () => { config.delete_pdf_originals = deletePdfOrig.checked; saveConfig(); });
+pdfCompressReplace.addEventListener("change", () => { config.pdf_compress_replace = pdfCompressReplace.checked; saveConfig(); });
 showNotif.addEventListener("change", () => { config.show_notifications = showNotif.checked; saveConfig(); });
 
 applyUI();

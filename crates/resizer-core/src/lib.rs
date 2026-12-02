@@ -1,5 +1,6 @@
 pub mod config;
 pub mod pdf;
+pub mod pdf_compress;
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -32,12 +33,22 @@ const AVIF_ENCODE_SPEED: u8 = 6;
 
 static TEMP_FILE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BatchMode {
+    #[default]
+    Convert,
+    PdfCompress,
+}
+
 #[derive(Debug, Clone)]
 pub struct BatchSummary {
     pub total: usize,
     pub succeeded: usize,
     pub failed: usize,
     pub warnings: usize,
+    pub bytes_before: u64,
+    pub bytes_after: u64,
     pub elapsed: Duration,
     pub errors: Vec<String>,
     pub log_path: Option<PathBuf>,
@@ -51,6 +62,12 @@ pub struct ToastPayload {
     pub warnings: usize,
     pub elapsed_ms: u64,
     pub format: OutputFormat,
+    #[serde(default)]
+    pub mode: BatchMode,
+    #[serde(default)]
+    pub bytes_before: u64,
+    #[serde(default)]
+    pub bytes_after: u64,
     pub theme: ThemeMode,
     #[serde(default = "detect_system_language")]
     pub language: ResolvedLanguage,
@@ -521,6 +538,33 @@ fn save_image_atomic(
     Ok(())
 }
 
+fn save_bytes_atomic(bytes: &[u8], target_path: &Path) -> io::Result<()> {
+    let parent = target_path.parent().unwrap_or_else(|| Path::new(""));
+    let seq = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".imageresizej_tmp_{}_{}", std::process::id(), seq));
+    let fs_tmp = to_fs_path(&tmp_path);
+    let fs_target = to_fs_path(target_path);
+
+    if let Err(err) = fs::write(&fs_tmp, bytes) {
+        let _ = fs::remove_file(&fs_tmp);
+        return Err(err);
+    }
+
+    if let Err(err) = fs::rename(&fs_tmp, &fs_target) {
+        let retry = if err.kind() == io::ErrorKind::PermissionDenied && clear_readonly(&fs_target) {
+            fs::rename(&fs_tmp, &fs_target)
+        } else {
+            Err(err)
+        };
+        if let Err(err) = retry {
+            let _ = fs::remove_file(&fs_tmp);
+            return Err(err);
+        }
+    }
+
+    Ok(())
+}
+
 fn process_single(
     file_path: &Path,
     config: &AppConfig,
@@ -661,7 +705,12 @@ fn process_single_pdf(
     Ok(warning)
 }
 
-fn append_error_log(file_path: &Path, err_msg: &str, lang: ResolvedLanguage) -> Option<PathBuf> {
+fn append_log_entry(
+    file_path: &Path,
+    msg: &str,
+    is_warning: bool,
+    lang: ResolvedLanguage,
+) -> Option<PathBuf> {
     let mut candidates = Vec::with_capacity(2);
     if let Some(parent) = file_path.parent()
         && !parent.as_os_str().is_empty()
@@ -671,8 +720,12 @@ fn append_error_log(file_path: &Path, err_msg: &str, lang: ResolvedLanguage) -> 
     candidates.push(AppConfig::webview_data_dir("logs").join("log.txt"));
 
     let ts = current_utc_timestamp();
-    let prefix = tr(lang, "Ошибка с файлом", "Error with file");
-    let line = format!("[{ts}] {prefix} {}: {err_msg}", file_path.display());
+    let prefix = if is_warning {
+        tr(lang, "Предупреждение для файла", "Warning for file")
+    } else {
+        tr(lang, "Ошибка с файлом", "Error with file")
+    };
+    let line = format!("[{ts}] {prefix} {}: {msg}", file_path.display());
     for log_path in candidates {
         let fs_log = to_fs_path(&log_path);
         if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&fs_log)
@@ -770,14 +823,14 @@ pub fn process_batch(paths: &[PathBuf], config: &AppConfig) -> BatchSummary {
                 succeeded += 1;
                 if let Some(warn_msg) = warning {
                     warnings += 1;
-                    let written = append_error_log(path, &warn_msg, lang);
+                    let written = append_log_entry(path, &warn_msg, true, lang);
                     if log_path.is_none() {
                         log_path = written;
                     }
                 }
             }
             Err(err_msg) => {
-                let written = append_error_log(path, &err_msg, lang);
+                let written = append_log_entry(path, &err_msg, false, lang);
                 if log_path.is_none() {
                     log_path = written;
                 }
@@ -791,6 +844,149 @@ pub fn process_batch(paths: &[PathBuf], config: &AppConfig) -> BatchSummary {
         succeeded,
         failed: errors.len(),
         warnings,
+        bytes_before: 0,
+        bytes_after: 0,
+        elapsed: start.elapsed(),
+        errors,
+        log_path,
+    }
+}
+
+enum PdfCompressFileOutcome {
+    Compressed {
+        original_bytes: u64,
+        compressed_bytes: u64,
+    },
+    Skipped(String),
+}
+
+fn compress_single_pdf(
+    file_path: &Path,
+    config: &AppConfig,
+    lang: ResolvedLanguage,
+    reserved: &Mutex<HashSet<String>>,
+) -> Result<PdfCompressFileOutcome, String> {
+    if !to_fs_path(file_path).is_file() {
+        return Err(tr(lang, "Файл не найден", "File not found").to_string());
+    }
+    if !pdf::is_pdf_path(file_path) {
+        return Err(tr(
+            lang,
+            "Файл не является PDF-документом",
+            "File is not a PDF document",
+        )
+        .to_string());
+    }
+
+    let dpi = config.pdf_compress_dpi.clamp(36, 600);
+    let quality = config.pdf_compress_quality.clamp(1, 100);
+    let options = pdf_compress::PdfCompressOptions { dpi, quality };
+
+    match pdf_compress::compress_pdf_file_to_bytes(file_path, options, lang)? {
+        pdf_compress::PdfCompressOutcome::Compressed {
+            bytes,
+            original_bytes,
+            compressed_bytes,
+            ..
+        } => {
+            let target_path = if config.pdf_compress_replace {
+                file_path.to_path_buf()
+            } else {
+                let parent = file_path.parent().unwrap_or_else(|| Path::new(""));
+                let stem = file_path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "document".to_string());
+                let out_stem = pdf_compress::format_compressed_stem(&stem, dpi, quality);
+                reserve_named_output_path(parent, &out_stem, "pdf", reserved)
+            };
+
+            save_bytes_atomic(&bytes, &target_path).map_err(|e| {
+                let prefix = tr(lang, "Не удалось сохранить PDF", "Failed to save PDF");
+                format!("{prefix}: {e}")
+            })?;
+
+            Ok(PdfCompressFileOutcome::Compressed {
+                original_bytes,
+                compressed_bytes,
+            })
+        }
+        pdf_compress::PdfCompressOutcome::NotSmaller { .. } => Ok(
+            PdfCompressFileOutcome::Skipped(
+                tr(
+                    lang,
+                    "Не удалось уменьшить размер PDF (файл оставлен без изменений)",
+                    "Could not reduce PDF size (file left unchanged)",
+                )
+                .to_string(),
+            ),
+        ),
+    }
+}
+
+pub fn compress_pdf_batch(paths: &[PathBuf], config: &AppConfig) -> BatchSummary {
+    let start = Instant::now();
+    let lang = config.resolved_language();
+
+    let mut seen = HashSet::with_capacity(paths.len());
+    let unique_paths: Vec<&PathBuf> = paths
+        .iter()
+        .filter(|p| seen.insert(normalize_key(p)))
+        .collect();
+
+    let reserved = Mutex::new(HashSet::new());
+    let mut succeeded = 0;
+    let mut warnings = 0;
+    let mut bytes_before = 0u64;
+    let mut bytes_after = 0u64;
+    let mut errors = Vec::new();
+    let mut log_path = None;
+
+    for path in &unique_paths {
+        let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+            compress_single_pdf(path, config, lang, &reserved)
+        }));
+        let res = match outcome {
+            Ok(inner) => inner,
+            Err(payload) => {
+                let prefix = tr(lang, "Внутренняя ошибка", "Internal error");
+                Err(format!("{prefix}: {}", panic_message(payload)))
+            }
+        };
+
+        match res {
+            Ok(PdfCompressFileOutcome::Compressed {
+                original_bytes,
+                compressed_bytes,
+            }) => {
+                succeeded += 1;
+                bytes_before = bytes_before.saturating_add(original_bytes);
+                bytes_after = bytes_after.saturating_add(compressed_bytes);
+            }
+            Ok(PdfCompressFileOutcome::Skipped(warn_msg)) => {
+                warnings += 1;
+                let written = append_log_entry(path, &warn_msg, true, lang);
+                if log_path.is_none() {
+                    log_path = written;
+                }
+            }
+            Err(err_msg) => {
+                let written = append_log_entry(path, &err_msg, false, lang);
+                if log_path.is_none() {
+                    log_path = written;
+                }
+                errors.push(format!("{}: {err_msg}", path.display()));
+            }
+        }
+    }
+
+    BatchSummary {
+        total: unique_paths.len(),
+        succeeded,
+        failed: errors.len(),
+        warnings,
+        bytes_before,
+        bytes_after,
         elapsed: start.elapsed(),
         errors,
         log_path,
@@ -1118,6 +1314,113 @@ mod tests {
         let json = r#"{"succeeded":3,"failed":0,"elapsed_ms":120,"format":"jpg","theme":"system","language":"en","log_path":null}"#;
         let payload: ToastPayload = serde_json::from_str(json).unwrap();
         assert_eq!(payload.warnings, 0);
+        assert_eq!(payload.mode, BatchMode::Convert);
+        assert_eq!(payload.bytes_before, 0);
+        assert_eq!(payload.bytes_after, 0);
+    }
+
+    #[test]
+    fn compress_pdf_batch_creates_suffixed_copy_and_handles_collisions() {
+        let dir = TempWorkDir::new("pdf_compress_copy");
+        let src = dir.path().join("scan.pdf");
+        let original = pdf_compress::tests::sample_compressible_pdf();
+        fs::write(&src, &original).unwrap();
+
+        let cfg = AppConfig {
+            pdf_compress_dpi: 144,
+            pdf_compress_quality: 75,
+            pdf_compress_replace: false,
+            language: LanguageMode::En,
+            ..AppConfig::default()
+        };
+
+        let first = compress_pdf_batch(std::slice::from_ref(&src), &cfg);
+        assert_eq!(first.succeeded, 1);
+        assert_eq!(first.warnings, 0);
+        assert_eq!(first.failed, 0);
+        assert_eq!(first.bytes_before, original.len() as u64);
+        assert!(first.bytes_after > 0 && first.bytes_after < first.bytes_before);
+
+        let copy1 = dir.path().join("scan_144_75.pdf");
+        assert!(copy1.is_file());
+        assert!(fs::metadata(&copy1).unwrap().len() < original.len() as u64);
+        assert_eq!(fs::read(&src).unwrap(), original);
+
+        let second = compress_pdf_batch(std::slice::from_ref(&src), &cfg);
+        assert_eq!(second.succeeded, 1);
+        assert!(dir.path().join("scan_144_75 (1).pdf").is_file());
+    }
+
+    #[test]
+    fn compress_pdf_batch_replaces_readonly_original_in_place() {
+        let dir = TempWorkDir::new("pdf_compress_replace");
+        let src = dir.path().join("locked_scan.pdf");
+        let original = pdf_compress::tests::sample_compressible_pdf();
+        fs::write(&src, &original).unwrap();
+
+        let mut perms = fs::metadata(&src).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&src, perms).unwrap();
+
+        let cfg = AppConfig {
+            pdf_compress_dpi: 144,
+            pdf_compress_quality: 75,
+            pdf_compress_replace: true,
+            language: LanguageMode::En,
+            ..AppConfig::default()
+        };
+
+        let summary = compress_pdf_batch(std::slice::from_ref(&src), &cfg);
+        assert_eq!(summary.succeeded, 1, "errors: {:?}", summary.errors);
+        assert_eq!(summary.warnings, 0);
+        assert_eq!(summary.failed, 0);
+        assert!(fs::metadata(&src).unwrap().len() < original.len() as u64);
+        assert!(!dir.path().join("locked_scan_144_75.pdf").exists());
+    }
+
+    #[test]
+    fn compress_pdf_batch_skips_non_compressible_with_warning_and_log() {
+        let dir = TempWorkDir::new("pdf_compress_skip");
+        let src = dir.path().join("vector.pdf");
+        let original = pdf_compress::tests::sample_text_only_pdf();
+        fs::write(&src, &original).unwrap();
+
+        let cfg = AppConfig {
+            pdf_compress_dpi: 144,
+            pdf_compress_quality: 75,
+            pdf_compress_replace: false,
+            language: LanguageMode::En,
+            ..AppConfig::default()
+        };
+
+        let summary = compress_pdf_batch(std::slice::from_ref(&src), &cfg);
+        assert_eq!(summary.succeeded, 0);
+        assert_eq!(summary.warnings, 1);
+        assert_eq!(summary.failed, 0);
+        assert!(!dir.path().join("vector_144_75.pdf").exists());
+        assert_eq!(fs::read(&src).unwrap(), original);
+
+        let log_path = summary.log_path.expect("log_path should be set");
+        let log_text = fs::read_to_string(&log_path).unwrap();
+        assert!(log_text.contains("Warning for file"));
+        assert!(log_text.contains("vector.pdf"));
+    }
+
+    #[test]
+    fn compress_pdf_batch_rejects_non_pdf_file() {
+        let dir = TempWorkDir::new("pdf_compress_non_pdf");
+        let png = dir.path().join("photo.png");
+        write_test_png(&png, 64, 64);
+
+        let cfg = AppConfig {
+            language: LanguageMode::En,
+            ..AppConfig::default()
+        };
+        let summary = compress_pdf_batch(&[png], &cfg);
+        assert_eq!(summary.succeeded, 0);
+        assert_eq!(summary.warnings, 0);
+        assert_eq!(summary.failed, 1);
+        assert!(summary.errors[0].contains("not a PDF"));
     }
 
     #[cfg(windows)]

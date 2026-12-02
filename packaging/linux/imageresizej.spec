@@ -16,7 +16,8 @@ ExclusiveArch:  x86_64
 
 %description
 ImageResizerJ is a fast desktop utility for batch resizing and converting
-images (JPG, PNG, WebP, AVIF, HEIC) and PDF pages with KDE Dolphin context menu integration.
+images (JPG, PNG, WebP, AVIF, HEIC), exporting PDF pages, and compressing PDF
+documents with KDE Dolphin context menu integration.
 
 %install
 install -Dm0755 "%{target_dir}/release/imageresizej" \
@@ -27,10 +28,14 @@ install -Dm0644 "%{pdfium_so}" \
     "%buildroot%_libdir/imageresizej/libpdfium.so"
 install -Dm0644 "%{proj_root}/assets/imageresizej.svg" \
     "%buildroot%_datadir/icons/hicolor/scalable/apps/imageresizej.svg"
+install -Dm0644 "%{proj_root}/assets/imageresizej-pdf.svg" \
+    "%buildroot%_datadir/icons/hicolor/scalable/apps/imageresizej-pdf.svg"
 install -Dm0644 "%{proj_root}/packaging/linux/imageresizej.desktop" \
     "%buildroot%_datadir/applications/imageresizej.desktop"
 install -Dm0644 "%{proj_root}/packaging/linux/imageresizej-servicemenu.desktop" \
     "%buildroot%_datadir/kio/servicemenus/imageresizej.desktop"
+install -Dm0644 "%{proj_root}/packaging/linux/imageresizej-pdf-servicemenu.desktop" \
+    "%buildroot%_datadir/kio/servicemenus/imageresizej-pdf.desktop"
 
 %post
 touch -c /usr/share/icons/hicolor &>/dev/null || :
@@ -48,12 +53,15 @@ update-desktop-database -q /usr/share/applications &>/dev/null || :
 %dir %_libdir/imageresizej
 %_libdir/imageresizej/libpdfium.so
 %_datadir/icons/hicolor/scalable/apps/imageresizej.svg
+%_datadir/icons/hicolor/scalable/apps/imageresizej-pdf.svg
 %_datadir/applications/imageresizej.desktop
 %_datadir/kio/servicemenus/imageresizej.desktop
+%_datadir/kio/servicemenus/imageresizej-pdf.desktop
 
 %changelog
-* Tue Dec 01 2026 Vladimir Piskov <1oblivka@mail.ru> 0.4.0-alt1
+* Wed Dec 02 2026 Vladimir Piskov <1oblivka@mail.ru> 0.4.0-alt1
 - Add PDF to images conversion via PDFium with streaming parallel pipeline
+- Add PDF-to-PDF compression (lopdf + rayon) preserving selectable text and separate Dolphin menu action
 - Move language (RUS/USA SVG flags) and theme (sun/moon) toggles into titlebar
 - Improve error/warning reporting in notifications and harden shell/PDF edge cases
 

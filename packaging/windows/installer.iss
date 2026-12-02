@@ -4,6 +4,7 @@
   #define StageDir "C:\RustTarget\stage"
 #endif
 #define Clsid "{7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A50}"
+#define ClsidPdfCompress "{7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A51}"
 
 [Setup]
 AppId={{7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A50}
@@ -49,6 +50,8 @@ Source: "{#StageDir}\imageresizej.exe"; DestDir: "{app}"; Flags: ignoreversion r
 Source: "{#StageDir}\resizer-worker.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace
 Source: "{#StageDir}\resizer_win_shell.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
 Source: "{#StageDir}\pdfium.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace
+Source: "{#StageDir}\icon-pdf.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\icon-pdf-menu.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\ImageResizerJ.msix"; DestDir: "{app}"; Flags: ignoreversion; Check: IsWindows11
 Source: "{#StageDir}\ImageResizerJ.cer"; DestDir: "{app}"; Flags: ignoreversion; Check: IsWindows11
 
@@ -59,6 +62,10 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\imageresizej.exe"; Comment: 
 Root: HKLM; Subkey: "SOFTWARE\Classes\CLSID\{{#Clsid}"; ValueType: string; ValueData: "ImageResizerJ Shell Extension"; Flags: uninsdeletekey; Check: IsWindows10OrOlder
 Root: HKLM; Subkey: "SOFTWARE\Classes\CLSID\{{#Clsid}\InprocServer32"; ValueType: string; ValueData: "{app}\resizer_win_shell.dll"; Flags: uninsdeletekey; Check: IsWindows10OrOlder
 Root: HKLM; Subkey: "SOFTWARE\Classes\CLSID\{{#Clsid}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"; Check: IsWindows10OrOlder
+
+Root: HKLM; Subkey: "SOFTWARE\Classes\CLSID\{{#ClsidPdfCompress}"; ValueType: string; ValueData: "ImageResizerJ PDF Compress Extension"; Flags: uninsdeletekey; Check: IsWindows10OrOlder
+Root: HKLM; Subkey: "SOFTWARE\Classes\CLSID\{{#ClsidPdfCompress}\InprocServer32"; ValueType: string; ValueData: "{app}\resizer_win_shell.dll"; Flags: uninsdeletekey; Check: IsWindows10OrOlder
+Root: HKLM; Subkey: "SOFTWARE\Classes\CLSID\{{#ClsidPdfCompress}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"; Check: IsWindows10OrOlder
 
 Root: HKLM; Subkey: "SOFTWARE\Classes\SystemFileAssociations\.jpg\shell\ImageResizerJ"; ValueType: string; ValueName: "ExplorerCommandHandler"; ValueData: "{{#Clsid}"; Flags: uninsdeletekey; Check: IsWindows10OrOlder
 Root: HKLM; Subkey: "SOFTWARE\Classes\SystemFileAssociations\.jpg\shell\ImageResizerJ"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Player"; Check: IsWindows10OrOlder
@@ -116,6 +123,10 @@ Root: HKLM; Subkey: "SOFTWARE\Classes\SystemFileAssociations\.pdf\shell\ImageRes
 Root: HKLM; Subkey: "SOFTWARE\Classes\SystemFileAssociations\.pdf\shell\ImageResizerJ"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Player"; Check: IsWindows10OrOlder
 Root: HKLM; Subkey: "SOFTWARE\Classes\SystemFileAssociations\.pdf\shell\ImageResizerJ"; ValueType: string; ValueName: "CommandStateSync"; ValueData: ""; Check: IsWindows10OrOlder
 
+Root: HKLM; Subkey: "SOFTWARE\Classes\SystemFileAssociations\.pdf\shell\ImageResizerJPdfCompress"; ValueType: string; ValueName: "ExplorerCommandHandler"; ValueData: "{{#ClsidPdfCompress}"; Flags: uninsdeletekey; Check: IsWindows10OrOlder
+Root: HKLM; Subkey: "SOFTWARE\Classes\SystemFileAssociations\.pdf\shell\ImageResizerJPdfCompress"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Player"; Check: IsWindows10OrOlder
+Root: HKLM; Subkey: "SOFTWARE\Classes\SystemFileAssociations\.pdf\shell\ImageResizerJPdfCompress"; ValueType: string; ValueName: "CommandStateSync"; ValueData: ""; Check: IsWindows10OrOlder
+
 [Run]
 Filename: "{app}\imageresizej.exe"; Description: "{cm:LaunchSettings}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
@@ -152,6 +163,8 @@ end;
 procedure CleanupLegacyWin10Registry;
 begin
   RegDeleteKeyIncludingSubkeys(HKLM, 'SOFTWARE\Classes\CLSID\{#Clsid}');
+  RegDeleteKeyIncludingSubkeys(HKLM, 'SOFTWARE\Classes\CLSID\{#ClsidPdfCompress}');
+  RegDeleteKeyIncludingSubkeys(HKLM, 'SOFTWARE\Classes\SystemFileAssociations\.pdf\shell\ImageResizerJPdfCompress');
   DeleteLegacyExt('.jpg');
   DeleteLegacyExt('.jpeg');
   DeleteLegacyExt('.jpe');

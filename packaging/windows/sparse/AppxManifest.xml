@@ -86,7 +86,7 @@
               <desktop5:Verb Id="ImageResizerJ" Clsid="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A50" />
             </desktop5:ItemType>
             <desktop5:ItemType Type=".pdf">
-              <desktop5:Verb Id="ImageResizerJ" Clsid="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A50" />
+              <desktop5:Verb Id="ImageResizerJPdfMenu" Clsid="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A52" />
             </desktop5:ItemType>
           </desktop4:FileExplorerContextMenus>
         </desktop4:Extension>
@@ -95,6 +95,8 @@
           <com:ComServer>
             <com:SurrogateServer DisplayName="ImageResizerJ Shell Extension">
               <com:Class Id="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A50" Path="resizer_win_shell.dll" ThreadingModel="STA" />
+              <com:Class Id="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A51" Path="resizer_win_shell.dll" ThreadingModel="STA" />
+              <com:Class Id="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A52" Path="resizer_win_shell.dll" ThreadingModel="STA" />
             </com:SurrogateServer>
           </com:ComServer>
         </com:Extension>

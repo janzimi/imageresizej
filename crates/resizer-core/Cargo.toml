@@ -5,8 +5,10 @@ edition.workspace = true
 
 [dependencies]
 directories = "6"
+flate2 = "1"
 image = { version = "0.25", features = ["avif"] }
 libheif-rs = { version = "3", default-features = false, features = ["v1_17"] }
+lopdf = "0.47"
 pdfium-render = { version = "0.8", default-features = false, features = ["pdfium_latest", "thread_safe"] }
 rayon = "1"
 serde = { version = "1", features = ["derive"] }
