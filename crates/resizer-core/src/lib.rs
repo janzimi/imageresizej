@@ -163,7 +163,16 @@ fn clear_readonly(path: &Path) -> bool {
     if !perms.readonly() {
         return false;
     }
-    perms.set_readonly(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        perms.set_mode(perms.mode() | 0o200);
+    }
+    #[cfg(not(unix))]
+    {
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+    }
     fs::set_permissions(path, perms).is_ok()
 }
 

@@ -26,6 +26,7 @@ SolidCompression=yes
 WizardStyle=modern
 ShowLanguageDialog=auto
 ChangesAssociations=yes
+CloseApplicationsFilter=*.exe
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -48,10 +49,10 @@ russian.LaunchSettings=Открыть настройки ImageResizerJ
 [Files]
 Source: "{#StageDir}\imageresizej.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace
 Source: "{#StageDir}\resizer-worker.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace
-Source: "{#StageDir}\resizer_win_shell.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete
+Source: "{#StageDir}\resizer_win_shell.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace uninsrestartdelete; BeforeInstall: MoveLockedShellDll
 Source: "{#StageDir}\pdfium.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace
 Source: "{#StageDir}\icon-pdf.ico"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#StageDir}\icon-pdf-menu.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#StageDir}\icon-pdf-menu.ico"; DestDir: "{app}"; Flags: ignoreversion; Check: IsWindows11
 Source: "{#StageDir}\ImageResizerJ.msix"; DestDir: "{app}"; Flags: ignoreversion; Check: IsWindows11
 Source: "{#StageDir}\ImageResizerJ.cer"; DestDir: "{app}"; Flags: ignoreversion; Check: IsWindows11
 
@@ -136,6 +137,66 @@ Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -Command ""Get-ChildItem -Path ($env:SystemDrive + '\Users\*\AppData\Local\ImageResizerJ\data\webview*') -Directory -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue"""; RunOnceId: "RemoveWebViewCache"; Flags: runhidden waituntilterminated
 
 [Code]
+const
+  MOVEFILE_DELAY_UNTIL_REBOOT = $00000004;
+
+function MoveFileExDeleteOnReboot(lpExistingFileName: String; lpNewFileName: LongInt; dwFlags: DWORD): BOOL;
+  external 'MoveFileExW@kernel32.dll stdcall';
+
+procedure CleanupOldShellDlls(const Dir: String; ScheduleDeleteOnReboot: Boolean);
+var
+  FindRec: TFindRec;
+  FilePath: String;
+begin
+  if FindFirst(Dir + '\resizer_win_shell.dll.*.old', FindRec) then
+  begin
+    try
+      repeat
+        if (FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) = 0 then
+        begin
+          FilePath := Dir + '\' + FindRec.Name;
+          if not DeleteFile(FilePath) then
+          begin
+            if ScheduleDeleteOnReboot then
+              MoveFileExDeleteOnReboot(FilePath, 0, MOVEFILE_DELAY_UNTIL_REBOOT);
+          end;
+        end;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+
+procedure MoveLockedShellDll;
+var
+  AppDir, DllPath, Stamp, OldPath: String;
+  Counter: Integer;
+begin
+  AppDir := ExpandConstant('{app}');
+  CleanupOldShellDlls(AppDir, False);
+
+  DllPath := AppDir + '\resizer_win_shell.dll';
+  if not FileExists(DllPath) then
+    Exit;
+
+  Stamp := GetDateTimeString('yyyymmddhhnnss', '-', ':');
+  Counter := 0;
+  repeat
+    if Counter = 0 then
+      OldPath := AppDir + '\resizer_win_shell.dll.' + Stamp + '.old'
+    else
+      OldPath := AppDir + '\resizer_win_shell.dll.' + Stamp + '_' + IntToStr(Counter) + '.old';
+    Counter := Counter + 1;
+  until not FileExists(OldPath);
+
+  if RenameFile(DllPath, OldPath) then
+  begin
+    if not DeleteFile(OldPath) then
+      MoveFileExDeleteOnReboot(OldPath, 0, MOVEFILE_DELAY_UNTIL_REBOOT);
+  end;
+end;
+
 function IsWindows11: Boolean;
 var
   Version: TWindowsVersion;
@@ -215,5 +276,19 @@ begin
         FmtMessage(CustomMessage('RegisterMenuFailMsg'), [IntToStr(ResultCode)]),
         mbError, MB_OK, IDOK);
     end;
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  AppDir: String;
+begin
+  AppDir := ExpandConstant('{app}');
+  if CurUninstallStep = usUninstall then
+    CleanupOldShellDlls(AppDir, True)
+  else if CurUninstallStep = usPostUninstall then
+  begin
+    if DirExists(AppDir) and (not RemoveDir(AppDir)) then
+      MoveFileExDeleteOnReboot(AppDir, 0, MOVEFILE_DELAY_UNTIL_REBOOT);
   end;
 end;

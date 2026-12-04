@@ -148,7 +148,7 @@ pub fn rgba_bytes_to_rgb_image(
 
     for y in 0..height {
         let row = &raw[y * stride..y * stride + row_bytes];
-        for px in row.chunks_exact(4) {
+        for px in row.as_chunks::<4>().0 {
             let a = px[3] as u16;
             if a == 255 {
                 out.push(px[0]);

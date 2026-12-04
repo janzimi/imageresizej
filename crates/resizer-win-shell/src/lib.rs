@@ -223,7 +223,7 @@ unsafe fn take_co_task_os_string(pwstr: PWSTR) -> Option<OsString> {
 }
 
 fn dll_dir() -> Option<PathBuf> {
-    let raw = DLL_HMODULE.load(Ordering::Relaxed);
+    let raw = DLL_HMODULE.load(Ordering::Acquire);
     if raw == 0 {
         return None;
     }
@@ -271,6 +271,14 @@ fn selection_is_pdf_only(psiitemarray: Option<&IShellItemArray>) -> bool {
     }
 
     true
+}
+
+fn command_state(kind: CommandKind, has_selection: bool, pdf_only: bool) -> u32 {
+    if kind == CommandKind::CompressPdf && has_selection && !pdf_only {
+        ECS_HIDDEN
+    } else {
+        ECS_ENABLED
+    }
 }
 
 #[implement(IEnumExplorerCommand)]
@@ -461,13 +469,12 @@ impl IExplorerCommand_Impl for ImageResizerCommand_Impl {
     }
 
     fn GetState(&self, psiitemarray: Option<&IShellItemArray>, _foktobeslow: BOOL) -> Result<u32> {
-        if matches!(self.kind, CommandKind::CompressPdf | CommandKind::PdfMenu)
-            && psiitemarray.is_some()
-            && !selection_is_pdf_only(psiitemarray)
-        {
-            return Ok(ECS_HIDDEN);
+        if self.kind != CommandKind::CompressPdf {
+            return Ok(command_state(self.kind, psiitemarray.is_some(), false));
         }
-        Ok(ECS_ENABLED)
+        let has_selection = psiitemarray.is_some();
+        let pdf_only = has_selection && selection_is_pdf_only(psiitemarray);
+        Ok(command_state(self.kind, has_selection, pdf_only))
     }
 
     fn Invoke(
@@ -615,12 +622,14 @@ impl IClassFactory_Impl for ClassFactory_Impl {
 #[unsafe(no_mangle)]
 pub extern "system" fn DllMain(hinst: HMODULE, reason: u32, _reserved: *mut c_void) -> BOOL {
     if reason == DLL_PROCESS_ATTACH {
-        DLL_HMODULE.store(hinst.0 as usize, Ordering::Relaxed);
+        DLL_HMODULE.store(hinst.0 as usize, Ordering::Release);
         let _ = unsafe { DisableThreadLibraryCalls(hinst) };
     }
     TRUE
 }
 
+/// # Safety
+/// Non-null `rclsid`, `riid`, and `ppv` must point to valid, aligned COM arguments.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn DllGetClassObject(
     rclsid: *const GUID,
@@ -841,5 +850,14 @@ mod tests {
         let allocated = alloc_pwstr("scan_01.pdf").unwrap();
         let extracted = unsafe { take_co_task_os_string(allocated) };
         assert_eq!(extracted, Some(OsString::from("scan_01.pdf")));
+    }
+
+    #[test]
+    fn command_state_hides_only_pdf_compress_on_mixed_selection() {
+        assert_eq!(command_state(CommandKind::Convert, true, false), ECS_ENABLED);
+        assert_eq!(command_state(CommandKind::PdfMenu, true, false), ECS_ENABLED);
+        assert_eq!(command_state(CommandKind::CompressPdf, true, false), ECS_HIDDEN);
+        assert_eq!(command_state(CommandKind::CompressPdf, true, true), ECS_ENABLED);
+        assert_eq!(command_state(CommandKind::CompressPdf, false, false), ECS_ENABLED);
     }
 }

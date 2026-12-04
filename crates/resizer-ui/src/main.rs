@@ -192,7 +192,11 @@ fn build_webview(builder: WebViewBuilder<'_>, window: &Window) -> Option<WebView
 }
 
 fn clamp_window_height(window: &Window, content_h: f64) -> f64 {
-    let mut win_h = content_h.ceil().clamp(320.0, 920.0);
+    let mut win_h = if content_h.is_finite() {
+        content_h.ceil().clamp(320.0, 920.0)
+    } else {
+        600.0
+    };
     if let Some(monitor) = window.current_monitor().or_else(|| window.primary_monitor()) {
         let scale = monitor.scale_factor();
         let screen_h = monitor.size().height as f64 / scale;
@@ -422,8 +426,8 @@ fn run_toast(payload_json: &str) {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
-    let toast_w = 368.0_f64;
-    let toast_h = 98.0_f64;
+    let toast_w = 420.0_f64;
+    let toast_h = 104.0_f64;
 
     #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
     let mut wb = WindowBuilder::new()

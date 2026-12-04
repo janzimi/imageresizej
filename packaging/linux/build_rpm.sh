@@ -2,8 +2,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$ROOT/Cargo.toml" | head -n1)"
-SPEC_VERSION="$(sed -n 's/^Version:[[:space:]]*\([^[:space:]]*\)/\1/p' "$ROOT/packaging/linux/imageresizej.spec" | head -n1)"
+VERSION="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' "$ROOT/Cargo.toml" | head -n1)"
+SPEC_VERSION="$(sed -n 's/^Version:[[:space:]]*\([^[:space:]]*\).*/\1/p' "$ROOT/packaging/linux/imageresizej.spec" | head -n1)"
 if [[ -z "$VERSION" || "$VERSION" != "$SPEC_VERSION" ]]; then
     echo "Version mismatch: Cargo.toml=${VERSION:-empty}, imageresizej.spec=${SPEC_VERSION:-empty}" >&2
     exit 1

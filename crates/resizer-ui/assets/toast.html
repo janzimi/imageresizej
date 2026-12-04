@@ -95,7 +95,10 @@ html, body {
 .badge svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round; }
 
 .body { flex: 1; min-width: 0; }
-.title { font-size: 13.5px; font-weight: 600; letter-spacing: -0.1px; }
+.title {
+  font-size: 13.5px; font-weight: 600; letter-spacing: -0.1px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .sub {
   margin-top: 2px; font-size: 11.5px; color: var(--text-2);
   font-variant-numeric: tabular-nums;

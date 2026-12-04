@@ -966,7 +966,9 @@ function applyUI() {
   const fIdx = Math.max(0, formatButtons.findIndex(b => b.dataset.val === config.format));
   formatButtons.forEach((b, i) => b.setAttribute("aria-checked", i === fIdx ? "true" : "false"));
   formatThumb.style.transform = `translateX(${fIdx * 100}%)`;
-  qualityRow.classList.toggle("row-disabled", config.format === "png");
+  const isPng = config.format === "png";
+  qualityRow.classList.toggle("row-disabled", isPng);
+  qualityRange.disabled = isPng;
 
   applyPdfTab();
 
@@ -1042,6 +1044,7 @@ function setWidth(val) {
 document.getElementById("w-minus").addEventListener("click", () => setWidth(config.target_width - 128));
 document.getElementById("w-plus").addEventListener("click", () => setWidth(config.target_width + 128));
 widthInput.addEventListener("change", () => setWidth(Number(widthInput.value)));
+widthInput.addEventListener("keydown", (e) => { if (e.key === "Enter") widthInput.blur(); });
 
 function setPdfDpi(val) {
   config.pdf_compress_dpi = Math.max(36, Math.min(600, Math.round(val) || 144));
@@ -1052,6 +1055,7 @@ function setPdfDpi(val) {
 document.getElementById("pdf-dpi-minus").addEventListener("click", () => setPdfDpi(config.pdf_compress_dpi - 24));
 document.getElementById("pdf-dpi-plus").addEventListener("click", () => setPdfDpi(config.pdf_compress_dpi + 24));
 pdfDpiInput.addEventListener("change", () => setPdfDpi(Number(pdfDpiInput.value)));
+pdfDpiInput.addEventListener("keydown", (e) => { if (e.key === "Enter") pdfDpiInput.blur(); });
 
 noUpscale.addEventListener("change", () => { config.no_upscale = noUpscale.checked; saveConfig(); });
 deleteOrig.addEventListener("change", () => { config.delete_originals = deleteOrig.checked; saveConfig(); });
