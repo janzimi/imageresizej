@@ -38,14 +38,14 @@ install -Dm0644 "%{proj_root}/packaging/linux/imageresizej-pdf-servicemenu.deskt
     "%buildroot%_datadir/kio/servicemenus/imageresizej-pdf.desktop"
 
 %post
-touch -c /usr/share/icons/hicolor &>/dev/null || :
-gtk-update-icon-cache -f -t /usr/share/icons/hicolor &>/dev/null || :
-update-desktop-database -q /usr/share/applications &>/dev/null || :
+touch -c /usr/share/icons/hicolor >/dev/null 2>&1 || :
+gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || :
+update-desktop-database -q /usr/share/applications >/dev/null 2>&1 || :
 
 %postun
-touch -c /usr/share/icons/hicolor &>/dev/null || :
-gtk-update-icon-cache -f -t /usr/share/icons/hicolor &>/dev/null || :
-update-desktop-database -q /usr/share/applications &>/dev/null || :
+touch -c /usr/share/icons/hicolor >/dev/null 2>&1 || :
+gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || :
+update-desktop-database -q /usr/share/applications >/dev/null 2>&1 || :
 
 %files
 %_bindir/imageresizej
