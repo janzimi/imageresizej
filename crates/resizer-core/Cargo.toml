@@ -5,8 +5,10 @@ edition.workspace = true
 
 [dependencies]
 directories = "6"
+fast_image_resize = "6"
 flate2 = "1"
 image = { version = "0.25", features = ["avif"] }
+jpeg-encoder = "0.7"
 libheif-rs = { version = "3", default-features = false, features = ["v1_17"] }
 lopdf = "0.47"
 pdfium-render = { version = "0.8", default-features = false, features = ["pdfium_latest", "thread_safe"] }

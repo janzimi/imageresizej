@@ -6,8 +6,6 @@ use std::path::Path;
 use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
-use image::codecs::jpeg::JpegEncoder;
-use image::imageops::FilterType;
 use image::{GrayImage, ImageFormat, RgbImage};
 use lopdf::content::Content;
 use lopdf::{Dictionary, Document, Object, ObjectId};
@@ -142,28 +140,24 @@ impl DecodedRaster {
 
         let resized = match self {
             DecodedRaster::Rgb(img) => {
-                DecodedRaster::Rgb(image::imageops::resize(&img, new_w, new_h, FilterType::Lanczos3))
+                DecodedRaster::Rgb(crate::resize_rgb_fast(&img, new_w, new_h))
             }
-            DecodedRaster::Gray(img) => DecodedRaster::Gray(image::imageops::resize(
-                &img,
-                new_w,
-                new_h,
-                FilterType::Lanczos3,
-            )),
+            DecodedRaster::Gray(img) => {
+                DecodedRaster::Gray(crate::resize_gray_fast(&img, new_w, new_h))
+            }
         };
         (resized, true)
     }
 
     fn encode_jpeg(&self, quality: u8) -> Option<(Vec<u8>, &'static [u8])> {
         let mut out = Vec::new();
-        let encoder = JpegEncoder::new_with_quality(&mut out, quality);
         match self {
             DecodedRaster::Rgb(img) => {
-                img.write_with_encoder(encoder).ok()?;
+                crate::encode_jpeg_rgb(img, &mut out, quality).ok()?;
                 Some((out, b"DeviceRGB"))
             }
             DecodedRaster::Gray(img) => {
-                img.write_with_encoder(encoder).ok()?;
+                crate::encode_jpeg_gray(img, &mut out, quality).ok()?;
                 Some((out, b"DeviceGray"))
             }
         }
@@ -999,7 +993,7 @@ fn resize_smask_job(smask: &SmaskJob<'_>, target_w: u32, target_h: u32) -> Optio
     }
 
     let gray = GrayImage::from_raw(smask.width, smask.height, raw[..pixel_count].to_vec())?;
-    let resized = image::imageops::resize(&gray, new_w, new_h, FilterType::Lanczos3);
+    let resized = crate::resize_gray_fast(&gray, new_w, new_h);
 
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
     encoder.write_all(resized.as_raw()).ok()?;
@@ -1114,14 +1108,14 @@ fn build_smask_job<'a>(doc: &'a Document, smask_id: ObjectId) -> Option<SmaskJob
     })
 }
 
-fn collect_image_jobs<'a>(
-    doc: &'a Document,
-    display_sizes: &HashMap<ObjectId, (f64, f64)>,
-) -> Vec<ImageJob<'a>> {
+fn collect_image_candidates(
+    doc: &Document,
+) -> (Vec<ObjectId>, HashMap<ObjectId, usize>, HashSet<ObjectId>) {
     let mut smask_counts: HashMap<ObjectId, usize> = HashMap::new();
     let mut mask_ids: HashSet<ObjectId> = HashSet::new();
+    let mut image_ids = Vec::new();
 
-    for obj in doc.objects.values() {
+    for (&id, obj) in &doc.objects {
         let Ok(stream) = obj.as_stream() else {
             continue;
         };
@@ -1135,175 +1129,202 @@ fn collect_image_jobs<'a>(
         if !is_image {
             continue;
         }
+        image_ids.push(id);
         if let Ok(smask) = stream.dict.get(b"SMask")
-            && let Ok(id) = smask.as_reference()
+            && let Ok(smask_id) = smask.as_reference()
         {
-            *smask_counts.entry(id).or_insert(0) += 1;
+            *smask_counts.entry(smask_id).or_insert(0) += 1;
         }
         if let Ok(mask) = stream.dict.get(b"Mask")
-            && let Ok(id) = mask.as_reference()
+            && let Ok(mask_id) = mask.as_reference()
         {
-            mask_ids.insert(id);
+            mask_ids.insert(mask_id);
         }
     }
 
-    let mut jobs = Vec::new();
-    for (&id, obj) in &doc.objects {
-        if smask_counts.contains_key(&id) || mask_ids.contains(&id) {
-            continue;
-        }
-        let Ok(stream) = obj.as_stream() else {
-            continue;
-        };
-        if stream
-            .dict
-            .get(b"Subtype")
-            .ok()
-            .and_then(|o| resolve_obj(doc, o))
-            .and_then(|o| o.as_name().ok())
-            != Some(b"Image")
-        {
-            continue;
-        }
-        if stream.dict.get(b"F").is_ok() {
-            continue;
-        }
-        if stream
-            .dict
-            .get(b"ImageMask")
-            .ok()
-            .and_then(|o| resolve_obj(doc, o))
-            .and_then(|o| o.as_bool().ok())
-            == Some(true)
-        {
-            continue;
-        }
-        if stream.dict.get(b"Mask").is_ok() || smask_has_matte(doc, &stream.dict) {
-            continue;
-        }
+    image_ids.retain(|id| !smask_counts.contains_key(id) && !mask_ids.contains(id));
+    (image_ids, smask_counts, mask_ids)
+}
 
-        let Some(width) = stream
-            .dict
-            .get(b"Width")
-            .ok()
-            .and_then(|o| resolve_obj(doc, o))
-            .and_then(|o| o.as_i64().ok())
-            .and_then(|v| u32::try_from(v).ok())
-            .filter(|&v| v > 0)
-        else {
-            continue;
-        };
-        let Some(height) = stream
-            .dict
-            .get(b"Height")
-            .ok()
-            .and_then(|o| resolve_obj(doc, o))
-            .and_then(|o| o.as_i64().ok())
-            .and_then(|v| u32::try_from(v).ok())
-            .filter(|&v| v > 0)
-        else {
-            continue;
-        };
-        let bpc = stream
-            .dict
-            .get(b"BitsPerComponent")
-            .ok()
-            .and_then(|o| resolve_obj(doc, o))
-            .and_then(|o| o.as_i64().ok())
-            .and_then(|v| usize::try_from(v).ok())
-            .unwrap_or(8);
-        if bpc != 8 {
-            continue;
-        }
+fn build_image_job<'a>(
+    doc: &'a Document,
+    id: ObjectId,
+    display_sizes: &HashMap<ObjectId, (f64, f64)>,
+    smask_counts: &HashMap<ObjectId, usize>,
+) -> Option<ImageJob<'a>> {
+    let stream = doc.get_object(id).ok()?.as_stream().ok()?;
+    if stream.dict.get(b"F").is_ok() {
+        return None;
+    }
+    if stream
+        .dict
+        .get(b"ImageMask")
+        .ok()
+        .and_then(|o| resolve_obj(doc, o))
+        .and_then(|o| o.as_bool().ok())
+        == Some(true)
+    {
+        return None;
+    }
+    if stream.dict.get(b"Mask").is_ok() || smask_has_matte(doc, &stream.dict) {
+        return None;
+    }
 
-        let Some(filters) = extract_filters(doc, &stream.dict) else {
-            continue;
-        };
-        let is_dct = matches!(
-            filters.as_slice(),
-            [PdfFilter::Dct] | [PdfFilter::Flate, PdfFilter::Dct]
-        );
-        let is_raw_or_flate = matches!(filters.as_slice(), [] | [PdfFilter::Flate]);
-        if !is_dct && !is_raw_or_flate {
-            continue;
-        }
+    let width = stream
+        .dict
+        .get(b"Width")
+        .ok()
+        .and_then(|o| resolve_obj(doc, o))
+        .and_then(|o| o.as_i64().ok())
+        .and_then(|v| u32::try_from(v).ok())
+        .filter(|&v| v > 0)?;
+    let height = stream
+        .dict
+        .get(b"Height")
+        .ok()
+        .and_then(|o| resolve_obj(doc, o))
+        .and_then(|o| o.as_i64().ok())
+        .and_then(|v| u32::try_from(v).ok())
+        .filter(|&v| v > 0)?;
+    let bpc = stream
+        .dict
+        .get(b"BitsPerComponent")
+        .ok()
+        .and_then(|o| resolve_obj(doc, o))
+        .and_then(|o| o.as_i64().ok())
+        .and_then(|v| usize::try_from(v).ok())
+        .unwrap_or(8);
+    if bpc != 8 {
+        return None;
+    }
 
-        if matches!(filters.as_slice(), [PdfFilter::Flate, PdfFilter::Dct])
-            && extract_flate_parms(doc, &stream.dict, 0).is_some_and(|p| p.predictor != 1)
-        {
-            continue;
-        }
+    let filters = extract_filters(doc, &stream.dict)?;
+    let is_dct = matches!(
+        filters.as_slice(),
+        [PdfFilter::Dct] | [PdfFilter::Flate, PdfFilter::Dct]
+    );
+    let is_raw_or_flate = matches!(filters.as_slice(), [] | [PdfFilter::Flate]);
+    if !is_dct && !is_raw_or_flate {
+        return None;
+    }
 
-        let Some(cs_obj) = stream.dict.get(b"ColorSpace").ok() else {
-            continue;
-        };
-        let Some((color_space, preserve_color_space)) = parse_color_space(doc, cs_obj) else {
-            continue;
-        };
-        if is_dct && !matches!(color_space, PdfColorSpace::Rgb | PdfColorSpace::Gray) {
-            continue;
-        }
+    if matches!(filters.as_slice(), [PdfFilter::Flate, PdfFilter::Dct])
+        && extract_flate_parms(doc, &stream.dict, 0).is_some_and(|p| p.predictor != 1)
+    {
+        return None;
+    }
 
-        if let Some(dct_idx) = filters.iter().position(|f| *f == PdfFilter::Dct)
-            && matches!(color_space, PdfColorSpace::Rgb)
-            && dct_has_zero_color_transform(doc, &stream.dict, dct_idx)
-        {
-            continue;
-        }
+    let cs_obj = stream.dict.get(b"ColorSpace").ok()?;
+    let (color_space, preserve_color_space) = parse_color_space(doc, cs_obj)?;
+    if is_dct && !matches!(color_space, PdfColorSpace::Rgb | PdfColorSpace::Gray) {
+        return None;
+    }
 
-        let decode_channels = match &color_space {
-            PdfColorSpace::Gray => 1,
-            PdfColorSpace::Rgb => 3,
-            PdfColorSpace::Cmyk => 4,
-            PdfColorSpace::Indexed { .. } => 1,
-        };
-        let invert_cmyk = match &color_space {
-            PdfColorSpace::Indexed { .. } => {
-                if stream.dict.get(b"Decode").is_ok() {
-                    continue;
-                }
-                false
+    if let Some(dct_idx) = filters.iter().position(|f| *f == PdfFilter::Dct)
+        && matches!(color_space, PdfColorSpace::Rgb)
+        && dct_has_zero_color_transform(doc, &stream.dict, dct_idx)
+    {
+        return None;
+    }
+
+    let decode_channels = match &color_space {
+        PdfColorSpace::Gray => 1,
+        PdfColorSpace::Rgb => 3,
+        PdfColorSpace::Cmyk => 4,
+        PdfColorSpace::Indexed { .. } => 1,
+    };
+    let invert_cmyk = match &color_space {
+        PdfColorSpace::Indexed { .. } => {
+            if stream.dict.get(b"Decode").is_ok() {
+                return None;
             }
-            _ => match check_decode_array(doc, &stream.dict, decode_channels, !is_dct) {
-                Some(inv) => inv,
-                None => continue,
-            },
-        };
+            false
+        }
+        _ => check_decode_array(doc, &stream.dict, decode_channels, !is_dct)?,
+    };
 
-        let flate_parms = if is_raw_or_flate {
-            extract_flate_parms(doc, &stream.dict, 0)
-        } else {
-            None
-        };
+    let flate_parms = if is_raw_or_flate {
+        extract_flate_parms(doc, &stream.dict, 0)
+    } else {
+        None
+    };
 
-        let smask = stream
+    let smask = stream
+        .dict
+        .get(b"SMask")
+        .ok()
+        .and_then(|o| o.as_reference().ok())
+        .filter(|sid| {
+            smask_counts.get(sid).copied() == Some(1) && !display_sizes.contains_key(sid)
+        })
+        .and_then(|sid| build_smask_job(doc, sid));
+
+    Some(ImageJob {
+        id,
+        width,
+        height,
+        bpc,
+        color_space,
+        preserve_color_space,
+        invert_cmyk,
+        filters,
+        flate_parms,
+        orig_len: stream.content.len(),
+        raw_content: &stream.content,
+        display_pt: display_sizes.get(&id).copied(),
+        smask,
+    })
+}
+
+fn apply_compressed_image(doc: &mut Document, upd: CompressedImage) {
+    if let Ok(Object::Stream(stream)) = doc.get_object_mut(upd.id) {
+        let new_len = upd.jpeg_bytes.len() as i64;
+        stream.content = upd.jpeg_bytes;
+        stream.allows_compression = false;
+        stream.dict.set("Width", Object::Integer(upd.width as i64));
+        stream
             .dict
-            .get(b"SMask")
-            .ok()
-            .and_then(|o| o.as_reference().ok())
-            .filter(|sid| {
-                smask_counts.get(sid).copied() == Some(1) && !display_sizes.contains_key(sid)
-            })
-            .and_then(|sid| build_smask_job(doc, sid));
-
-        jobs.push(ImageJob {
-            id,
-            width,
-            height,
-            bpc,
-            color_space,
-            preserve_color_space,
-            invert_cmyk,
-            filters,
-            flate_parms,
-            orig_len: stream.content.len(),
-            raw_content: &stream.content,
-            display_pt: display_sizes.get(&id).copied(),
-            smask,
-        });
+            .set("Height", Object::Integer(upd.height as i64));
+        stream.dict.set("BitsPerComponent", Object::Integer(8));
+        if !upd.preserve_color_space {
+            stream
+                .dict
+                .set("ColorSpace", Object::Name(upd.cs_name.to_vec()));
+            stream.dict.remove(b"Intent");
+        }
+        stream
+            .dict
+            .set("Filter", Object::Name(b"DCTDecode".to_vec()));
+        stream.dict.set("Length", Object::Integer(new_len));
+        stream.dict.remove(b"DecodeParms");
+        stream.dict.remove(b"Decode");
+        stream.dict.remove(b"ColorTransform");
+        stream.dict.remove(b"JBIG2Globals");
     }
 
-    jobs
+    if let Some(smask) = upd.updated_smask
+        && let Ok(Object::Stream(stream)) = doc.get_object_mut(smask.id)
+    {
+        let new_len = smask.flate_bytes.len() as i64;
+        stream.content = smask.flate_bytes;
+        stream.allows_compression = false;
+        stream
+            .dict
+            .set("Width", Object::Integer(smask.width as i64));
+        stream
+            .dict
+            .set("Height", Object::Integer(smask.height as i64));
+        stream.dict.set("BitsPerComponent", Object::Integer(8));
+        stream
+            .dict
+            .set("ColorSpace", Object::Name(b"DeviceGray".to_vec()));
+        stream
+            .dict
+            .set("Filter", Object::Name(b"FlateDecode".to_vec()));
+        stream.dict.set("Length", Object::Integer(new_len));
+        stream.dict.remove(b"DecodeParms");
+        stream.dict.remove(b"Decode");
+    }
 }
 
 fn format_lopdf_open_error(err: &lopdf::Error, lang: ResolvedLanguage) -> String {
@@ -1329,63 +1350,25 @@ pub fn compress_pdf_bytes(
         return Err(tr(lang, "PDF защищён паролем", "PDF is password-protected").to_string());
     }
 
-    let updates: Vec<CompressedImage> = {
-        let display_sizes = collect_image_display_sizes(&doc);
-        let jobs = collect_image_jobs(&doc, &display_sizes);
-        jobs.into_par_iter()
-            .filter_map(|job| process_image_job(job, dpi, quality))
-            .collect()
-    };
+    let display_sizes = collect_image_display_sizes(&doc);
+    let (candidate_ids, smask_counts, _mask_ids) = collect_image_candidates(&doc);
+    let chunk_size = (rayon::current_num_threads() * 2).clamp(4, 16);
+    let mut images_optimized = 0usize;
 
-    let images_optimized = updates.len();
-    for upd in updates {
-        if let Ok(Object::Stream(stream)) = doc.get_object_mut(upd.id) {
-            let new_len = upd.jpeg_bytes.len() as i64;
-            stream.content = upd.jpeg_bytes;
-            stream.allows_compression = false;
-            stream.dict.set("Width", Object::Integer(upd.width as i64));
-            stream
-                .dict
-                .set("Height", Object::Integer(upd.height as i64));
-            stream.dict.set("BitsPerComponent", Object::Integer(8));
-            if !upd.preserve_color_space {
-                stream
-                    .dict
-                    .set("ColorSpace", Object::Name(upd.cs_name.to_vec()));
-                stream.dict.remove(b"Intent");
-            }
-            stream
-                .dict
-                .set("Filter", Object::Name(b"DCTDecode".to_vec()));
-            stream.dict.set("Length", Object::Integer(new_len));
-            stream.dict.remove(b"DecodeParms");
-            stream.dict.remove(b"Decode");
-            stream.dict.remove(b"ColorTransform");
-            stream.dict.remove(b"JBIG2Globals");
-        }
+    for chunk in candidate_ids.chunks(chunk_size) {
+        let updates: Vec<CompressedImage> = {
+            let jobs: Vec<ImageJob<'_>> = chunk
+                .iter()
+                .filter_map(|&id| build_image_job(&doc, id, &display_sizes, &smask_counts))
+                .collect();
+            jobs.into_par_iter()
+                .filter_map(|job| process_image_job(job, dpi, quality))
+                .collect()
+        };
 
-        if let Some(smask) = upd.updated_smask
-            && let Ok(Object::Stream(stream)) = doc.get_object_mut(smask.id)
-        {
-            let new_len = smask.flate_bytes.len() as i64;
-            stream.content = smask.flate_bytes;
-            stream.allows_compression = false;
-            stream
-                .dict
-                .set("Width", Object::Integer(smask.width as i64));
-            stream
-                .dict
-                .set("Height", Object::Integer(smask.height as i64));
-            stream.dict.set("BitsPerComponent", Object::Integer(8));
-            stream
-                .dict
-                .set("ColorSpace", Object::Name(b"DeviceGray".to_vec()));
-            stream
-                .dict
-                .set("Filter", Object::Name(b"FlateDecode".to_vec()));
-            stream.dict.set("Length", Object::Integer(new_len));
-            stream.dict.remove(b"DecodeParms");
-            stream.dict.remove(b"Decode");
+        images_optimized += updates.len();
+        for upd in updates {
+            apply_compressed_image(&mut doc, upd);
         }
     }
 
@@ -1834,9 +1817,7 @@ pub(crate) mod tests {
 
         let rgb_img = RgbImage::from_raw(600, 600, make_noisy_rgb_bytes(600, 600)).unwrap();
         let mut jpeg_bytes = Vec::new();
-        rgb_img
-            .write_with_encoder(JpegEncoder::new_with_quality(&mut jpeg_bytes, 95))
-            .unwrap();
+        crate::encode_jpeg_rgb(&rgb_img, &mut jpeg_bytes, 95).unwrap();
         let mut dct_parms = Dictionary::new();
         dct_parms.set("ColorTransform", Object::Integer(0));
         let mut dct_dict = Dictionary::new();
@@ -1971,7 +1952,7 @@ pub(crate) mod tests {
     fn decode_flate_pixels_uses_spec_default_colors_one_for_rgb_stream() {
         let raw = [10u8, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120];
         let mut png_bytes = Vec::new();
-        for row in raw.chunks_exact(2) {
+        for row in raw.as_chunks::<2>().0 {
             png_bytes.push(0);
             png_bytes.extend_from_slice(row);
         }

@@ -47,43 +47,43 @@
         <desktop4:Extension Category="windows.fileExplorerContextMenus">
           <desktop4:FileExplorerContextMenus>
             <desktop5:ItemType Type=".jpg">
-              <desktop5:Verb Id="ImageResizerJ" Clsid="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A50" />
+              <desktop5:Verb Id="ImageResizerJ" Clsid="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A54" />
             </desktop5:ItemType>
             <desktop5:ItemType Type=".jpeg">
-              <desktop5:Verb Id="ImageResizerJ" Clsid="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A50" />
+              <desktop5:Verb Id="ImageResizerJ" Clsid="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A54" />
             </desktop5:ItemType>
             <desktop5:ItemType Type=".jpe">
-              <desktop5:Verb Id="ImageResizerJ" Clsid="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A50" />
+              <desktop5:Verb Id="ImageResizerJ" Clsid="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A54" />
             </desktop5:ItemType>
             <desktop5:ItemType Type=".jfif">
-              <desktop5:Verb Id="ImageResizerJ" Clsid="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A50" />
+              <desktop5:Verb Id="ImageResizerJ" Clsid="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A54" />
             </desktop5:ItemType>
             <desktop5:ItemType Type=".png">
-              <desktop5:Verb Id="ImageResizerJ" Clsid="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A50" />
+              <desktop5:Verb Id="ImageResizerJ" Clsid="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A54" />
             </desktop5:ItemType>
             <desktop5:ItemType Type=".webp">
-              <desktop5:Verb Id="ImageResizerJ" Clsid="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A50" />
+              <desktop5:Verb Id="ImageResizerJ" Clsid="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A54" />
             </desktop5:ItemType>
             <desktop5:ItemType Type=".heic">
-              <desktop5:Verb Id="ImageResizerJ" Clsid="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A50" />
+              <desktop5:Verb Id="ImageResizerJ" Clsid="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A54" />
             </desktop5:ItemType>
             <desktop5:ItemType Type=".heif">
-              <desktop5:Verb Id="ImageResizerJ" Clsid="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A50" />
+              <desktop5:Verb Id="ImageResizerJ" Clsid="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A54" />
             </desktop5:ItemType>
             <desktop5:ItemType Type=".hif">
-              <desktop5:Verb Id="ImageResizerJ" Clsid="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A50" />
+              <desktop5:Verb Id="ImageResizerJ" Clsid="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A54" />
             </desktop5:ItemType>
             <desktop5:ItemType Type=".avif">
-              <desktop5:Verb Id="ImageResizerJ" Clsid="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A50" />
+              <desktop5:Verb Id="ImageResizerJ" Clsid="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A54" />
             </desktop5:ItemType>
             <desktop5:ItemType Type=".bmp">
-              <desktop5:Verb Id="ImageResizerJ" Clsid="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A50" />
+              <desktop5:Verb Id="ImageResizerJ" Clsid="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A54" />
             </desktop5:ItemType>
             <desktop5:ItemType Type=".tif">
-              <desktop5:Verb Id="ImageResizerJ" Clsid="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A50" />
+              <desktop5:Verb Id="ImageResizerJ" Clsid="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A54" />
             </desktop5:ItemType>
             <desktop5:ItemType Type=".tiff">
-              <desktop5:Verb Id="ImageResizerJ" Clsid="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A50" />
+              <desktop5:Verb Id="ImageResizerJ" Clsid="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A54" />
             </desktop5:ItemType>
             <desktop5:ItemType Type=".pdf">
               <desktop5:Verb Id="ImageResizerJPdfMenu" Clsid="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A52" />
@@ -97,6 +97,8 @@
               <com:Class Id="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A50" Path="resizer_win_shell.dll" ThreadingModel="STA" />
               <com:Class Id="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A51" Path="resizer_win_shell.dll" ThreadingModel="STA" />
               <com:Class Id="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A52" Path="resizer_win_shell.dll" ThreadingModel="STA" />
+              <com:Class Id="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A53" Path="resizer_win_shell.dll" ThreadingModel="STA" />
+              <com:Class Id="7D4B3C9E-5A1F-4E82-9B6A-3C8D1F2E4A54" Path="resizer_win_shell.dll" ThreadingModel="STA" />
             </com:SurrogateServer>
           </com:ComServer>
         </com:Extension>

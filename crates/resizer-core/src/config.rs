@@ -28,6 +28,14 @@ impl OutputFormat {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResizeMode {
+    #[default]
+    Width,
+    MaxSide,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeMode {
@@ -119,6 +127,7 @@ impl LanguageMode {
 pub struct AppConfig {
     pub format: OutputFormat,
     pub target_width: u32,
+    pub resize_mode: ResizeMode,
     pub no_upscale: bool,
     pub quality: u8,
     pub delete_originals: bool,
@@ -127,6 +136,8 @@ pub struct AppConfig {
     pub pdf_compress_dpi: u32,
     pub pdf_compress_quality: u8,
     pub pdf_compress_replace: bool,
+    pub enable_images_to_pdf: bool,
+    pub images_to_pdf_use_originals: bool,
     pub theme: ThemeMode,
     pub language: LanguageMode,
     pub show_notifications: bool,
@@ -138,6 +149,7 @@ impl Default for AppConfig {
         Self {
             format: OutputFormat::Jpg,
             target_width: 1024,
+            resize_mode: ResizeMode::Width,
             no_upscale: true,
             quality: 90,
             delete_originals: true,
@@ -146,6 +158,8 @@ impl Default for AppConfig {
             pdf_compress_dpi: 144,
             pdf_compress_quality: 75,
             pdf_compress_replace: false,
+            enable_images_to_pdf: true,
+            images_to_pdf_use_originals: false,
             theme: ThemeMode::System,
             language: LanguageMode::Auto,
             show_notifications: true,
@@ -366,6 +380,7 @@ mod tests {
         let cfg = AppConfig::load_or_create_at(&cfg_path);
         assert_eq!(cfg.format, OutputFormat::Webp);
         assert_eq!(cfg.target_width, 1024);
+        assert_eq!(cfg.resize_mode, ResizeMode::Width);
         assert_eq!(cfg.quality, 90);
         assert!(cfg.no_upscale);
         assert!(cfg.delete_originals);
@@ -374,6 +389,8 @@ mod tests {
         assert_eq!(cfg.pdf_compress_dpi, 144);
         assert_eq!(cfg.pdf_compress_quality, 75);
         assert!(!cfg.pdf_compress_replace);
+        assert!(cfg.enable_images_to_pdf);
+        assert!(!cfg.images_to_pdf_use_originals);
     }
 
     #[test]
@@ -399,6 +416,36 @@ mod tests {
         assert_eq!(high.pdf_compress_dpi, 600);
         assert_eq!(high.pdf_compress_quality, 100);
         assert!(high.pdf_compress_replace);
+    }
+
+    #[test]
+    fn resize_mode_roundtrips_max_side() {
+        let dir = TestDir::new("resize_mode");
+        let cfg_path = dir.path().join("config.json");
+        let cfg = AppConfig {
+            resize_mode: ResizeMode::MaxSide,
+            ..AppConfig::default()
+        };
+        cfg.save_to(&cfg_path).unwrap();
+
+        let loaded = AppConfig::load_or_create_at(&cfg_path);
+        assert_eq!(loaded.resize_mode, ResizeMode::MaxSide);
+    }
+
+    #[test]
+    fn images_to_pdf_options_roundtrip() {
+        let dir = TestDir::new("images_to_pdf_opts");
+        let cfg_path = dir.path().join("config.json");
+        let cfg = AppConfig {
+            enable_images_to_pdf: false,
+            images_to_pdf_use_originals: true,
+            ..AppConfig::default()
+        };
+        cfg.save_to(&cfg_path).unwrap();
+
+        let loaded = AppConfig::load_or_create_at(&cfg_path);
+        assert!(!loaded.enable_images_to_pdf);
+        assert!(loaded.images_to_pdf_use_originals);
     }
 
     #[test]

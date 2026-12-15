@@ -6,7 +6,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use resizer_core::{AppConfig, BatchMode, ToastPayload, compress_pdf_batch, process_batch};
+use resizer_core::{
+    AppConfig, BatchMode, ToastPayload, compress_pdf_batch, images_to_pdf_batch, process_batch,
+};
 
 #[derive(Debug, PartialEq, Eq)]
 enum WorkerInput {
@@ -50,6 +52,15 @@ fn show_toast(payload: &ToastPayload) {
 }
 
 #[cfg(any(target_os = "linux", test))]
+#[derive(Debug, PartialEq, Eq)]
+struct LinuxNotification {
+    title: String,
+    body: String,
+    timeout_ms: u32,
+    critical: bool,
+}
+
+#[cfg(any(target_os = "linux", test))]
 fn escape_notification_markup(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
@@ -85,31 +96,41 @@ fn format_bytes(bytes: u64, is_ru: bool) -> String {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn format_size_savings(before: u64, after: u64, is_ru: bool) -> Option<String> {
-    if before == 0 || after >= before {
+fn format_size_delta(before: u64, after: u64, is_ru: bool) -> Option<String> {
+    if before == 0 {
         return None;
     }
-    let pct = (((before - after) as f64 / before as f64) * 100.0).round() as u64;
-    Some(format!(
-        "{} → {} (-{pct}%)",
-        format_bytes(before, is_ru),
-        format_bytes(after, is_ru)
-    ))
+    let before_str = format_bytes(before, is_ru);
+    let after_str = format_bytes(after, is_ru);
+    if after < before {
+        let pct = (((before - after) as f64 / before as f64) * 100.0).round() as u64;
+        if pct > 0 {
+            Some(format!("{before_str} → {after_str} (-{pct}%)"))
+        } else {
+            Some(format!("{before_str} → {after_str}"))
+        }
+    } else if after > before {
+        let pct = (((after - before) as f64 / before as f64) * 100.0).round() as u64;
+        if pct > 0 {
+            Some(format!("{before_str} → {after_str} (+{pct}%)"))
+        } else {
+            Some(format!("{before_str} → {after_str}"))
+        }
+    } else {
+        Some(format!("{before_str} → {after_str}"))
+    }
 }
 
-#[cfg(target_os = "linux")]
-fn show_toast(payload: &ToastPayload) {
-    use notify_rust::{Notification, Timeout, Urgency};
+#[cfg(any(target_os = "linux", test))]
+fn build_linux_notification(payload: &ToastPayload) -> LinuxNotification {
     use resizer_core::ResolvedLanguage;
 
     let is_ru = payload.language == ResolvedLanguage::Ru;
-    let sec = if payload.elapsed_ms < 1000 {
-        format!("{:.2}", payload.elapsed_ms as f64 / 1000.0)
-    } else {
-        format!("{:.1}", payload.elapsed_ms as f64 / 1000.0)
-    };
+    let is_pdf_compress = payload.mode == BatchMode::PdfCompress;
+    let is_images_to_pdf = payload.mode == BatchMode::ImagesToPdf;
+    let delta = format_size_delta(payload.bytes_before, payload.bytes_after, is_ru);
 
-    let (title, body, timeout_ms, urgency) = if payload.failed > 0 {
+    let (title, body, timeout_ms, critical) = if payload.failed > 0 {
         let title = match (is_ru, payload.succeeded > 0) {
             (true, true) => "Готово с ошибками",
             (true, false) => "Ошибка обработки",
@@ -118,43 +139,53 @@ fn show_toast(payload: &ToastPayload) {
         }
         .to_string();
 
-        let mut body = if is_ru {
-            format!(
-                "Успешно: {} · Ошибок: {} ({sec} с)",
+        let mut body = match (is_ru, payload.skipped > 0) {
+            (true, true) => format!(
+                "Успешно: {} · Без изм.: {} · Ошибок: {}",
+                payload.succeeded, payload.skipped, payload.failed
+            ),
+            (true, false) => format!(
+                "Успешно: {} · Ошибок: {}",
                 payload.succeeded, payload.failed
-            )
-        } else {
-            format!(
-                "Succeeded: {} · Failed: {} ({sec} s)",
+            ),
+            (false, true) => format!(
+                "Saved: {} · Unchanged: {} · Failed: {}",
+                payload.succeeded, payload.skipped, payload.failed
+            ),
+            (false, false) => format!(
+                "Succeeded: {} · Failed: {}",
                 payload.succeeded, payload.failed
-            )
+            ),
         };
 
         if let Some(log) = &payload.log_path {
             let label = if is_ru { "Лог" } else { "Log" };
             body.push_str(&format!("\n{label}: {log}"));
         }
-        (title, body, 6000, Urgency::Critical)
+        (title, body, 6000, true)
     } else if payload.warnings > 0 {
-        let is_pdf_only_skipped =
-            payload.mode == BatchMode::PdfCompress && payload.succeeded == 0;
-        let title = match (is_ru, is_pdf_only_skipped) {
-            (true, true) => "Размер PDF не уменьшился",
-            (true, false) => "Готово с предупреждениями",
-            (false, true) => "PDF size not reduced",
-            (false, false) => "Done with warnings",
+        let title = if is_ru {
+            "Готово с предупреждениями"
+        } else {
+            "Done with warnings"
         }
         .to_string();
 
-        let mut body = match (is_ru, is_pdf_only_skipped) {
-            (true, true) => format!("Пропущено: {} ({sec} с)", payload.warnings),
-            (false, true) => format!("Skipped: {} ({sec} s)", payload.warnings),
+        let mut body = match (is_ru, payload.skipped > 0) {
+            (true, true) => format!(
+                "Сохранено: {} · Без изм.: {} · Предупр.: {}",
+                payload.succeeded, payload.skipped, payload.warnings
+            ),
             (true, false) => format!(
-                "Сохранено: {} · Предупреждений: {} ({sec} с)",
+                "Сохранено: {} · Предупреждений: {}",
                 payload.succeeded, payload.warnings
             ),
+            (false, true) => format!(
+                "Saved: {} · Unchanged: {} · Warnings: {}",
+                payload.succeeded, payload.skipped, payload.warnings
+            ),
             (false, false) => format!(
-                "Saved: {} · Warnings: {} ({sec} s)",
+                "Saved: {} · Warnings: {}",
                 payload.succeeded, payload.warnings
             ),
         };
@@ -163,46 +194,103 @@ fn show_toast(payload: &ToastPayload) {
             let label = if is_ru { "Лог" } else { "Log" };
             body.push_str(&format!("\n{label}: {log}"));
         }
-        (title, body, 6000, Urgency::Normal)
-    } else if payload.mode == BatchMode::PdfCompress {
-        let title = if is_ru {
-            format!("PDF сжат · файлов: {}", payload.succeeded)
+        (title, body, 6000, false)
+    } else if payload.succeeded == 0 && payload.skipped > 0 {
+        let title = match (is_ru, is_pdf_compress) {
+            (true, true) => "Размер PDF не уменьшился",
+            (true, false) => "Размер не уменьшился",
+            (false, true) => "PDF size not reduced",
+            (false, false) => "Size not reduced",
+        }
+        .to_string();
+
+        let body = if is_ru {
+            format!("Оставлено без изменений: {}", payload.skipped)
         } else {
-            format!("PDF compressed · files: {}", payload.succeeded)
+            format!("Left unchanged: {}", payload.skipped)
         };
-        let body = match format_size_savings(payload.bytes_before, payload.bytes_after, is_ru) {
-            Some(savings) => {
-                let unit = if is_ru { "с" } else { "s" };
-                format!("{savings} · {sec} {unit}")
-            }
-            None if is_ru => format!("Сохранено в PDF за {sec} с"),
-            None => format!("Saved as PDF in {sec} s"),
+        (title, body, 4000, false)
+    } else if is_pdf_compress {
+        let title = match (is_ru, payload.skipped > 0) {
+            (true, true) => format!(
+                "PDF сжат: {} · без изменений: {}",
+                payload.succeeded, payload.skipped
+            ),
+            (true, false) => format!("PDF сжат · файлов: {}", payload.succeeded),
+            (false, true) => format!(
+                "PDF compressed: {} · unchanged: {}",
+                payload.succeeded, payload.skipped
+            ),
+            (false, false) => format!("PDF compressed · files: {}", payload.succeeded),
         };
-        (title, body, 4000, Urgency::Normal)
+
+        let body = match delta {
+            Some(d) => d,
+            None if is_ru => "Сохранено в PDF".to_string(),
+            None => "Saved as PDF".to_string(),
+        };
+        (title, body, 4000, false)
+    } else if is_images_to_pdf {
+        let title = if is_ru {
+            format!("PDF создан · страниц: {}", payload.succeeded)
+        } else {
+            format!("PDF created · pages: {}", payload.succeeded)
+        };
+        let body = match delta {
+            Some(d) => d,
+            None if is_ru => "Сохранено в PDF".to_string(),
+            None => "Saved as PDF".to_string(),
+        };
+        (title, body, 4000, false)
     } else {
         let fmt = payload.format.extension().to_uppercase();
-        let (title, body) = if is_ru {
-            (
-                format!("Готово · файлов: {}", payload.succeeded),
-                format!("Сохранено в {fmt} за {sec} с"),
-            )
-        } else {
-            (
-                format!("Done · files: {}", payload.succeeded),
-                format!("Saved as {fmt} in {sec} s"),
-            )
+        let title = match (is_ru, payload.skipped > 0) {
+            (true, true) => format!(
+                "Готово: {} · без изменений: {}",
+                payload.succeeded, payload.skipped
+            ),
+            (true, false) => format!("Готово · файлов: {}", payload.succeeded),
+            (false, true) => format!(
+                "Done: {} · unchanged: {}",
+                payload.succeeded, payload.skipped
+            ),
+            (false, false) => format!("Done · files: {}", payload.succeeded),
         };
-        (title, body, 3500, Urgency::Normal)
+
+        let body = match delta {
+            Some(d) => format!("{fmt} · {d}"),
+            None if is_ru => format!("Сохранено в {fmt}"),
+            None => format!("Saved as {fmt}"),
+        };
+        (title, body, 4000, false)
     };
 
-    let escaped_body = escape_notification_markup(&body);
+    LinuxNotification {
+        title,
+        body,
+        timeout_ms,
+        critical,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn show_toast(payload: &ToastPayload) {
+    use notify_rust::{Notification, Timeout, Urgency};
+
+    let notif = build_linux_notification(payload);
+    let urgency = if notif.critical {
+        Urgency::Critical
+    } else {
+        Urgency::Normal
+    };
+    let escaped_body = escape_notification_markup(&notif.body);
     let _ = Notification::new()
         .appname("ImageResizerJ")
-        .summary(&title)
+        .summary(&notif.title)
         .body(&escaped_body)
         .icon("imageresizej")
         .urgency(urgency)
-        .timeout(Timeout::Milliseconds(timeout_ms))
+        .timeout(Timeout::Milliseconds(notif.timeout_ms))
         .show();
 }
 
@@ -228,6 +316,8 @@ fn resolve_input(args: Vec<OsString>) -> WorkerInput {
 
     let (mode, rest) = if args[0] == "--compress-pdf" {
         (BatchMode::PdfCompress, &args[1..])
+    } else if args[0] == "--images-to-pdf" {
+        (BatchMode::ImagesToPdf, &args[1..])
     } else {
         (BatchMode::Convert, args.as_slice())
     };
@@ -278,11 +368,13 @@ fn main() {
     let summary = match mode {
         BatchMode::Convert => process_batch(&paths, &config),
         BatchMode::PdfCompress => compress_pdf_batch(&paths, &config),
+        BatchMode::ImagesToPdf => images_to_pdf_batch(&paths, &config),
     };
 
     if config.show_notifications {
         let payload = ToastPayload {
             succeeded: summary.succeeded,
+            skipped: summary.skipped,
             failed: summary.failed,
             warnings: summary.warnings,
             elapsed_ms: summary.elapsed.as_millis() as u64,
@@ -301,6 +393,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use resizer_core::{OutputFormat, ResolvedLanguage, ThemeMode};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static LIST_TEST_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -313,6 +406,23 @@ mod tests {
             std::process::id(),
             seq
         ))
+    }
+
+    fn base_payload() -> ToastPayload {
+        ToastPayload {
+            succeeded: 0,
+            skipped: 0,
+            failed: 0,
+            warnings: 0,
+            elapsed_ms: 420,
+            format: OutputFormat::Jpg,
+            mode: BatchMode::Convert,
+            bytes_before: 0,
+            bytes_after: 0,
+            theme: ThemeMode::System,
+            language: ResolvedLanguage::Ru,
+            log_path: None,
+        }
     }
 
     #[test]
@@ -431,16 +541,116 @@ mod tests {
     }
 
     #[test]
-    fn format_size_savings_formats_mb_and_percent() {
+    fn format_size_delta_handles_shrink_growth_and_equal() {
         assert_eq!(
-            format_size_savings(10 * 1024 * 1024, 2 * 1024 * 1024, true).as_deref(),
+            format_size_delta(10 * 1024 * 1024, 2 * 1024 * 1024, true).as_deref(),
             Some("10.0 МБ → 2.0 МБ (-80%)")
         );
         assert_eq!(
-            format_size_savings(500 * 1024, 100 * 1024, false).as_deref(),
-            Some("500 KB → 100 KB (-80%)")
+            format_size_delta(2 * 1024 * 1024, 5 * 1024 * 1024, false).as_deref(),
+            Some("2.0 MB → 5.0 MB (+150%)")
         );
-        assert_eq!(format_size_savings(1000, 1000, true), None);
-        assert_eq!(format_size_savings(0, 0, false), None);
+        assert_eq!(
+            format_size_delta(500 * 1024, 500 * 1024, false).as_deref(),
+            Some("500 KB → 500 KB")
+        );
+        assert_eq!(format_size_delta(0, 100, true), None);
+    }
+
+    #[test]
+    fn build_linux_notification_formats_savings_and_skipped_without_time() {
+        let convert_ok = ToastPayload {
+            succeeded: 4,
+            skipped: 1,
+            bytes_before: 10 * 1024 * 1024,
+            bytes_after: 2 * 1024 * 1024,
+            ..base_payload()
+        };
+        let n1 = build_linux_notification(&convert_ok);
+        assert_eq!(n1.title, "Готово: 4 · без изменений: 1");
+        assert_eq!(n1.body, "JPG · 10.0 МБ → 2.0 МБ (-80%)");
+        assert!(!n1.critical);
+
+        let pdf_skipped = ToastPayload {
+            skipped: 2,
+            mode: BatchMode::PdfCompress,
+            language: ResolvedLanguage::En,
+            ..base_payload()
+        };
+        let n2 = build_linux_notification(&pdf_skipped);
+        assert_eq!(n2.title, "PDF size not reduced");
+        assert_eq!(n2.body, "Left unchanged: 2");
+        assert!(!n2.critical);
+
+        let img_skipped = ToastPayload {
+            skipped: 3,
+            ..base_payload()
+        };
+        let n3 = build_linux_notification(&img_skipped);
+        assert_eq!(n3.title, "Размер не уменьшился");
+        assert_eq!(n3.body, "Оставлено без изменений: 3");
+
+        let with_err = ToastPayload {
+            succeeded: 2,
+            skipped: 1,
+            failed: 1,
+            log_path: Some("/tmp/log.txt".to_string()),
+            ..base_payload()
+        };
+        let n4 = build_linux_notification(&with_err);
+        assert_eq!(n4.title, "Готово с ошибками");
+        assert_eq!(
+            n4.body,
+            "Успешно: 2 · Без изм.: 1 · Ошибок: 1\nЛог: /tmp/log.txt"
+        );
+        assert!(n4.critical);
+
+        let merged_ru = ToastPayload {
+            succeeded: 5,
+            mode: BatchMode::ImagesToPdf,
+            bytes_before: 8 * 1024 * 1024,
+            bytes_after: 2 * 1024 * 1024,
+            ..base_payload()
+        };
+        let n5 = build_linux_notification(&merged_ru);
+        assert_eq!(n5.title, "PDF создан · страниц: 5");
+        assert_eq!(n5.body, "8.0 МБ → 2.0 МБ (-75%)");
+    }
+
+    #[test]
+    fn images_to_pdf_flag_parses_direct_empty_and_from_file() {
+        assert_eq!(
+            resolve_input(vec![OsString::from("--images-to-pdf")]),
+            WorkerInput::ExitSilent
+        );
+
+        let direct = resolve_input(vec![
+            OsString::from("--images-to-pdf"),
+            OsString::from("1.jpg"),
+            OsString::from("2.png"),
+        ]);
+        assert_eq!(
+            direct,
+            WorkerInput::Process {
+                mode: BatchMode::ImagesToPdf,
+                paths: vec![PathBuf::from("1.jpg"), PathBuf::from("2.png")],
+            }
+        );
+
+        let list_path = temp_list_path("images_to_pdf");
+        fs::write(&list_path, "C:\\img\\a.jpg\r\nC:\\img\\b.png\n").unwrap();
+        let from_file = resolve_input(vec![
+            OsString::from("--images-to-pdf"),
+            OsString::from("--from-file"),
+            list_path.clone().into_os_string(),
+        ]);
+        assert_eq!(
+            from_file,
+            WorkerInput::Process {
+                mode: BatchMode::ImagesToPdf,
+                paths: vec![PathBuf::from("C:\\img\\a.jpg"), PathBuf::from("C:\\img\\b.png")],
+            }
+        );
+        assert!(!list_path.exists());
     }
 }

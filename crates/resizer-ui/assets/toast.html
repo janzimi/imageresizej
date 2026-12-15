@@ -158,14 +158,21 @@ const T = {
     doneWithErrors: "Готово с ошибками",
     doneWithWarnings: "Готово с предупреждениями",
     pdfNotReduced: "Размер PDF не уменьшился",
+    notReduced: "Размер не уменьшился",
     failedTitle: "Ошибка обработки",
-    errSub: (ok, fail, sec) => `Успешно: ${ok} · Ошибок: ${fail} (${sec} с)`,
-    warnSub: (ok, warn, sec) => `Сохранено: ${ok} · Предупреждений: ${warn} (${sec} с)`,
-    pdfSkippedSub: (warn, sec) => `Пропущено: ${warn} (${sec} с)`,
-    doneTitle: (n) => `Готово · файлов: ${n}`,
-    doneSub: (fmt, sec) => `Сохранено в ${fmt} за ${sec} с`,
-    pdfDoneTitle: (n) => `PDF сжат · файлов: ${n}`,
-    pdfDoneSub: (savings, sec) => savings ? `${savings} · ${sec} с` : `Сохранено в PDF за ${sec} с`,
+    errSub: (ok, skip, fail) => skip > 0
+      ? `Успешно: ${ok} · Без изм.: ${skip} · Ошибок: ${fail}`
+      : `Успешно: ${ok} · Ошибок: ${fail}`,
+    warnSub: (ok, skip, warn) => skip > 0
+      ? `Сохранено: ${ok} · Без изм.: ${skip} · Предупр.: ${warn}`
+      : `Сохранено: ${ok} · Предупреждений: ${warn}`,
+    unchangedSub: (skip) => `Оставлено без изменений: ${skip}`,
+    doneTitle: (ok, skip) => skip > 0 ? `Готово: ${ok} · без изменений: ${skip}` : `Готово · файлов: ${ok}`,
+    doneSub: (fmt, delta) => delta ? `${fmt} · ${delta}` : `Сохранено в ${fmt}`,
+    pdfDoneTitle: (ok, skip) => skip > 0 ? `PDF сжат: ${ok} · без изменений: ${skip}` : `PDF сжат · файлов: ${ok}`,
+    pdfDoneSub: (delta) => delta || "Сохранено в PDF",
+    imagesToPdfTitle: (n) => `PDF создан · страниц: ${n}`,
+    imagesToPdfSub: (delta) => delta || "Сохранено в PDF",
     units: ["Б", "КБ", "МБ", "ГБ"]
   },
   en: {
@@ -174,14 +181,21 @@ const T = {
     doneWithErrors: "Done with errors",
     doneWithWarnings: "Done with warnings",
     pdfNotReduced: "PDF size not reduced",
+    notReduced: "Size not reduced",
     failedTitle: "Processing failed",
-    errSub: (ok, fail, sec) => `Succeeded: ${ok} · Failed: ${fail} (${sec} s)`,
-    warnSub: (ok, warn, sec) => `Saved: ${ok} · Warnings: ${warn} (${sec} s)`,
-    pdfSkippedSub: (warn, sec) => `Skipped: ${warn} (${sec} s)`,
-    doneTitle: (n) => `Done · files: ${n}`,
-    doneSub: (fmt, sec) => `Saved as ${fmt} in ${sec} s`,
-    pdfDoneTitle: (n) => `PDF compressed · files: ${n}`,
-    pdfDoneSub: (savings, sec) => savings ? `${savings} · ${sec} s` : `Saved as PDF in ${sec} s`,
+    errSub: (ok, skip, fail) => skip > 0
+      ? `Saved: ${ok} · Unchanged: ${skip} · Failed: ${fail}`
+      : `Succeeded: ${ok} · Failed: ${fail}`,
+    warnSub: (ok, skip, warn) => skip > 0
+      ? `Saved: ${ok} · Unchanged: ${skip} · Warnings: ${warn}`
+      : `Saved: ${ok} · Warnings: ${warn}`,
+    unchangedSub: (skip) => `Left unchanged: ${skip}`,
+    doneTitle: (ok, skip) => skip > 0 ? `Done: ${ok} · unchanged: ${skip}` : `Done · files: ${ok}`,
+    doneSub: (fmt, delta) => delta ? `${fmt} · ${delta}` : `Saved as ${fmt}`,
+    pdfDoneTitle: (ok, skip) => skip > 0 ? `PDF compressed: ${ok} · unchanged: ${skip}` : `PDF compressed · files: ${ok}`,
+    pdfDoneSub: (delta) => delta || "Saved as PDF",
+    imagesToPdfTitle: (n) => `PDF created · pages: ${n}`,
+    imagesToPdfSub: (delta) => delta || "Saved as PDF",
     units: ["B", "KB", "MB", "GB"]
   }
 }[lang];
@@ -196,10 +210,19 @@ function formatBytes(bytes) {
   return `${bytes} ${T.units[0]}`;
 }
 
-function formatSizeSavings(before, after) {
-  if (!before || after >= before) return null;
-  const pct = Math.round(((before - after) / before) * 100);
-  return `${formatBytes(before)} → ${formatBytes(after)} (-${pct}%)`;
+function formatSizeDelta(before, after) {
+  if (!before) return null;
+  const beforeStr = formatBytes(before);
+  const afterStr = formatBytes(after);
+  if (after < before) {
+    const pct = Math.round(((before - after) / before) * 100);
+    return pct > 0 ? `${beforeStr} → ${afterStr} (-${pct}%)` : `${beforeStr} → ${afterStr}`;
+  }
+  if (after > before) {
+    const pct = Math.round(((after - before) / before) * 100);
+    return pct > 0 ? `${beforeStr} → ${afterStr} (+${pct}%)` : `${beforeStr} → ${afterStr}`;
+  }
+  return `${beforeStr} → ${afterStr}`;
 }
 
 const card = document.getElementById("card");
@@ -213,24 +236,25 @@ btnLog.textContent = T.log;
 btnClose.title = T.close;
 
 const isPdfCompress = DATA.mode === "pdf_compress";
+const isImagesToPdf = DATA.mode === "images_to_pdf";
+const skipped = DATA.skipped || 0;
+const warnings = DATA.warnings || 0;
 const hasErrors = DATA.failed > 0;
-const hasWarnings = !hasErrors && (DATA.warnings || 0) > 0;
+const hasWarnings = !hasErrors && warnings > 0;
+const allSkipped = !hasErrors && !hasWarnings && DATA.succeeded === 0 && skipped > 0;
 const needsAttention = hasErrors || hasWarnings;
-const sec = (DATA.elapsed_ms / 1000).toFixed(DATA.elapsed_ms < 1000 ? 2 : 1);
 const fmt = String(DATA.format || "jpg").toUpperCase();
+const delta = formatSizeDelta(DATA.bytes_before || 0, DATA.bytes_after || 0);
 
 if (needsAttention) {
   badge.classList.add("warn");
   badge.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/></svg>';
   if (hasErrors) {
     title.textContent = DATA.succeeded > 0 ? T.doneWithErrors : T.failedTitle;
-    sub.textContent = T.errSub(DATA.succeeded, DATA.failed, sec);
-  } else if (isPdfCompress && DATA.succeeded === 0) {
-    title.textContent = T.pdfNotReduced;
-    sub.textContent = T.pdfSkippedSub(DATA.warnings, sec);
+    sub.textContent = T.errSub(DATA.succeeded, skipped, DATA.failed);
   } else {
     title.textContent = T.doneWithWarnings;
-    sub.textContent = T.warnSub(DATA.succeeded, DATA.warnings, sec);
+    sub.textContent = T.warnSub(DATA.succeeded, skipped, warnings);
   }
   if (DATA.log_path) {
     btnLog.hidden = false;
@@ -238,15 +262,23 @@ if (needsAttention) {
       window.ipc.postMessage(JSON.stringify({ type: "open_log", path: DATA.log_path }));
     });
   }
+} else if (allSkipped) {
+  badge.classList.add("warn");
+  badge.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/></svg>';
+  title.textContent = isPdfCompress ? T.pdfNotReduced : T.notReduced;
+  sub.textContent = T.unchangedSub(skipped);
 } else if (isPdfCompress) {
   badge.innerHTML = '<svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>';
-  const savings = formatSizeSavings(DATA.bytes_before || 0, DATA.bytes_after || 0);
-  title.textContent = T.pdfDoneTitle(DATA.succeeded);
-  sub.textContent = T.pdfDoneSub(savings, sec);
+  title.textContent = T.pdfDoneTitle(DATA.succeeded, skipped);
+  sub.textContent = T.pdfDoneSub(delta);
+} else if (isImagesToPdf) {
+  badge.innerHTML = '<svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>';
+  title.textContent = T.imagesToPdfTitle(DATA.succeeded);
+  sub.textContent = T.imagesToPdfSub(delta);
 } else {
   badge.innerHTML = '<svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>';
-  title.textContent = T.doneTitle(DATA.succeeded);
-  sub.textContent = T.doneSub(fmt, sec);
+  title.textContent = T.doneTitle(DATA.succeeded, skipped);
+  sub.textContent = T.doneSub(fmt, delta);
 }
 
 let timer = null;
@@ -259,7 +291,7 @@ function closeToast() {
 
 function scheduleClose() {
   clearTimeout(timer);
-  const duration = needsAttention ? 6000 : (isPdfCompress ? 4000 : 3500);
+  const duration = needsAttention ? 6000 : 4000;
   timer = setTimeout(closeToast, duration);
 }
 

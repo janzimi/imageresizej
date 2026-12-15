@@ -307,6 +307,7 @@ html, body {
   transition: background-color 0.25s ease;
 }
 .segmented-2 { --seg-count: 2; }
+.segmented-3 { --seg-count: 3; }
 .segmented button {
   position: relative; z-index: 1; flex: 1;
   padding: 6px 0; border: none; border-radius: 7px;
@@ -531,10 +532,18 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.14); }
       <section class="group">
         <h2 class="group-title" data-i18n="groupSize"></h2>
         <div class="card">
+          <div class="row row-tabs">
+            <div class="segmented segmented-2" id="resize-mode-seg" role="radiogroup">
+              <div class="segmented-thumb" id="resize-mode-thumb"></div>
+              <button type="button" data-val="width" aria-checked="true" data-i18n="resizeModeWidth"></button>
+              <button type="button" data-val="max_side" aria-checked="false" data-i18n="resizeModeMaxSide"></button>
+            </div>
+          </div>
+
           <div class="row">
             <div class="row-text">
-              <span class="row-title" data-i18n="widthTitle"></span>
-              <span class="row-caption" data-i18n="widthCaption"></span>
+              <span class="row-title" id="width-title"></span>
+              <span class="row-caption" id="width-caption"></span>
             </div>
             <div class="stepper">
               <button type="button" class="step-btn" id="w-minus">−</button>
@@ -549,7 +558,7 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.14); }
           <div class="row">
             <div class="row-text">
               <span class="row-title" data-i18n="noUpscaleTitle"></span>
-              <span class="row-caption" data-i18n="noUpscaleCaption"></span>
+              <span class="row-caption" id="no-upscale-caption"></span>
             </div>
             <label class="switch">
               <input type="checkbox" id="no-upscale" />
@@ -574,10 +583,11 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.14); }
         <h2 class="group-title" data-i18n="groupPdf"></h2>
         <div class="card">
           <div class="row row-tabs">
-            <div class="segmented segmented-2" id="pdf-tab-seg" role="tablist">
+            <div class="segmented segmented-3" id="pdf-tab-seg" role="tablist">
               <div class="segmented-thumb" id="pdf-tab-thumb"></div>
               <button type="button" role="tab" data-tab="images" aria-selected="true" data-i18n="pdfTabImages"></button>
               <button type="button" role="tab" data-tab="compress" aria-selected="false" data-i18n="pdfTabCompress"></button>
+              <button type="button" role="tab" data-tab="from_images" aria-selected="false" data-i18n="pdfTabFromImages"></button>
             </div>
           </div>
 
@@ -640,6 +650,30 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.14); }
               </label>
             </div>
           </div>
+
+          <div class="tab-panel" id="pdf-panel-from-images" role="tabpanel" hidden>
+            <div class="row">
+              <div class="row-text">
+                <span class="row-title" data-i18n="enableImagesToPdfTitle"></span>
+                <span class="row-caption" data-i18n="enableImagesToPdfCaption"></span>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="enable-images-to-pdf" />
+                <span class="track"><span class="thumb"></span></span>
+              </label>
+            </div>
+
+            <div class="row" id="images-to-pdf-originals-row">
+              <div class="row-text">
+                <span class="row-title" data-i18n="imagesToPdfOrigTitle"></span>
+                <span class="row-caption" data-i18n="imagesToPdfOrigCaption"></span>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="images-to-pdf-use-originals" />
+                <span class="track"><span class="thumb"></span></span>
+              </label>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -675,12 +709,15 @@ const STATE = __INITIAL_STATE__;
 const config = STATE.config;
 if (!config.language) config.language = "auto";
 if (!config.theme) config.theme = "system";
+config.resize_mode = config.resize_mode === "max_side" ? "max_side" : "width";
 config.hint_dismissed = Boolean(config.hint_dismissed);
 config.pdf_multipage_folder = config.pdf_multipage_folder !== false;
 config.delete_pdf_originals = Boolean(config.delete_pdf_originals);
 config.pdf_compress_dpi = Number(config.pdf_compress_dpi) || 144;
 config.pdf_compress_quality = Number(config.pdf_compress_quality) || 75;
 config.pdf_compress_replace = Boolean(config.pdf_compress_replace);
+config.enable_images_to_pdf = config.enable_images_to_pdf !== false;
+config.images_to_pdf_use_originals = Boolean(config.images_to_pdf_use_originals);
 
 const I18N = {
   ru: {
@@ -698,15 +735,21 @@ const I18N = {
     outputFormat: "Формат сохранения",
     quality: "Качество сжатия",
     groupSize: "Размер и файлы",
+    resizeModeWidth: "По ширине",
+    resizeModeMaxSide: "По длинной стороне",
     widthTitle: "Ширина изображения",
     widthCaption: "Высота подбирается пропорционально",
+    maxSideTitle: "Длинная сторона",
+    maxSideCaption: "Вторая сторона подбирается пропорционально",
     noUpscaleTitle: "Не увеличивать маленькие",
-    noUpscaleCaption: "Пропускать ресайз, если фото уже́ заданной ширины",
+    noUpscaleCaptionWidth: "Пропускать ресайз, если фото уже́ заданной ширины",
+    noUpscaleCaptionMaxSide: "Пропускать ресайз, если обе стороны не больше заданной",
     deleteOrigTitle: "Удалять оригиналы",
     deleteOrigCaption: "Если выключено — сохраняется копия рядом",
     groupPdf: "PDF-документы",
-    pdfTabImages: "В изображения",
+    pdfTabImages: "В фото",
     pdfTabCompress: "Сжатие PDF",
+    pdfTabFromImages: "Из фото",
     pdfFolderTitle: "Многостраничный PDF в папку",
     pdfFolderCaption: "Если выключено — страницы сохраняются рядом с файлом",
     deletePdfTitle: "Удалять исходные PDF",
@@ -716,6 +759,10 @@ const I18N = {
     pdfQualityTitle: "Качество картинок в PDF",
     pdfReplaceTitle: "Заменять исходный PDF",
     pdfReplaceCaption: (dpi, q) => `Если выключено — копия рядом (*_${dpi}_${q}.pdf)`,
+    enableImagesToPdfTitle: "Пункт «Собрать в PDF» в меню",
+    enableImagesToPdfCaption: "Если выключено — фото сжимаются в один клик без подменю",
+    imagesToPdfOrigTitle: "Собирать из оригиналов",
+    imagesToPdfOrigCaption: "Без уменьшения размера, с высоким качеством (исходники не меняются)",
     groupInterface: "Интерфейс",
     notifTitle: "Уведомления о завершении",
     notifCaption: "Всплывающая карточка в правом нижнем углу",
@@ -742,15 +789,21 @@ const I18N = {
     outputFormat: "Output format",
     quality: "Compression quality",
     groupSize: "Size & Files",
+    resizeModeWidth: "By width",
+    resizeModeMaxSide: "By long side",
     widthTitle: "Image width",
     widthCaption: "Height scales proportionally",
+    maxSideTitle: "Longest side",
+    maxSideCaption: "Other side scales proportionally",
     noUpscaleTitle: "Don't upscale smaller",
-    noUpscaleCaption: "Skip resize if image is narrower than target",
+    noUpscaleCaptionWidth: "Skip resize if image is narrower than target",
+    noUpscaleCaptionMaxSide: "Skip resize if both sides are within the limit",
     deleteOrigTitle: "Delete originals",
     deleteOrigCaption: "When off, saves a copy alongside",
     groupPdf: "PDF Documents",
     pdfTabImages: "To Images",
     pdfTabCompress: "Compress PDF",
+    pdfTabFromImages: "From Images",
     pdfFolderTitle: "Multi-page PDF into folder",
     pdfFolderCaption: "When off, saves pages alongside the PDF",
     deletePdfTitle: "Delete original PDFs",
@@ -760,6 +813,10 @@ const I18N = {
     pdfQualityTitle: "PDF image quality",
     pdfReplaceTitle: "Replace original PDF",
     pdfReplaceCaption: (dpi, q) => `When off, saves copy alongside (*_${dpi}_${q}.pdf)`,
+    enableImagesToPdfTitle: "Show \"Merge to PDF\" in menu",
+    enableImagesToPdfCaption: "When off, images compress in one click without a submenu",
+    imagesToPdfOrigTitle: "Build from originals",
+    imagesToPdfOrigCaption: "Keep full resolution with high quality (source files stay intact)",
     groupInterface: "Interface",
     notifTitle: "Completion notifications",
     notifCaption: "Popup card in the bottom-right corner",
@@ -772,6 +829,8 @@ const I18N = {
     }
   }
 };
+
+const PDF_TABS = ["images", "compress", "from_images"];
 
 const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
 const titlebar = document.getElementById("titlebar");
@@ -790,13 +849,19 @@ const formatHint = document.getElementById("format-hint");
 const qualityRow = document.getElementById("quality-row");
 const qualityRange = document.getElementById("quality-range");
 const qualityVal = document.getElementById("quality-val");
+const resizeModeButtons = [...document.querySelectorAll("#resize-mode-seg button")];
+const resizeModeThumb = document.getElementById("resize-mode-thumb");
+const widthTitle = document.getElementById("width-title");
+const widthCaption = document.getElementById("width-caption");
 const widthInput = document.getElementById("width-input");
 const noUpscale = document.getElementById("no-upscale");
+const noUpscaleCaption = document.getElementById("no-upscale-caption");
 const deleteOrig = document.getElementById("delete-originals");
 const pdfTabButtons = [...document.querySelectorAll("#pdf-tab-seg button")];
 const pdfTabThumb = document.getElementById("pdf-tab-thumb");
 const pdfPanelImages = document.getElementById("pdf-panel-images");
 const pdfPanelCompress = document.getElementById("pdf-panel-compress");
+const pdfPanelFromImages = document.getElementById("pdf-panel-from-images");
 const pdfMultipageFolder = document.getElementById("pdf-multipage-folder");
 const deletePdfOrig = document.getElementById("delete-pdf-originals");
 const pdfDpiInput = document.getElementById("pdf-dpi-input");
@@ -804,6 +869,9 @@ const pdfQualityRange = document.getElementById("pdf-quality-range");
 const pdfQualityVal = document.getElementById("pdf-quality-val");
 const pdfCompressReplace = document.getElementById("pdf-compress-replace");
 const pdfReplaceCaption = document.getElementById("pdf-replace-caption");
+const enableImagesToPdf = document.getElementById("enable-images-to-pdf");
+const imagesToPdfOrigRow = document.getElementById("images-to-pdf-originals-row");
+const imagesToPdfUseOrig = document.getElementById("images-to-pdf-use-originals");
 const showNotif = document.getElementById("show-notifications");
 const toastEl = document.getElementById("toast");
 
@@ -915,17 +983,19 @@ function updatePdfQualitySlider() {
 }
 
 function applyPdfTab() {
-  const idx = activePdfTab === "compress" ? 1 : 0;
+  const idx = Math.max(0, PDF_TABS.indexOf(activePdfTab));
   pdfTabButtons.forEach((b, i) => b.setAttribute("aria-selected", i === idx ? "true" : "false"));
   pdfTabThumb.style.transform = `translateX(${idx * 100}%)`;
   pdfPanelImages.hidden = idx !== 0;
   pdfPanelCompress.hidden = idx !== 1;
+  pdfPanelFromImages.hidden = idx !== 2;
 }
 
 function applyTranslations() {
   const lang = resolvedLang();
   const theme = resolvedTheme();
   const t = I18N[lang];
+  const isMaxSide = config.resize_mode === "max_side";
   document.documentElement.lang = lang;
 
   document.querySelectorAll("[data-i18n]").forEach((el) => {
@@ -936,6 +1006,10 @@ function applyTranslations() {
     const key = el.dataset.i18nTitle;
     if (key in t) el.title = t[key];
   });
+
+  widthTitle.textContent = isMaxSide ? t.maxSideTitle : t.widthTitle;
+  widthCaption.textContent = isMaxSide ? t.maxSideCaption : t.widthCaption;
+  noUpscaleCaption.textContent = isMaxSide ? t.noUpscaleCaptionMaxSide : t.noUpscaleCaptionWidth;
 
   btnLang.title = lang === "ru" ? t.langToEn : t.langToRu;
   btnLang.setAttribute("aria-label", btnLang.title);
@@ -970,6 +1044,10 @@ function applyUI() {
   qualityRow.classList.toggle("row-disabled", isPng);
   qualityRange.disabled = isPng;
 
+  const rIdx = config.resize_mode === "max_side" ? 1 : 0;
+  resizeModeButtons.forEach((b, i) => b.setAttribute("aria-checked", i === rIdx ? "true" : "false"));
+  resizeModeThumb.style.transform = `translateX(${rIdx * 100}%)`;
+
   applyPdfTab();
 
   widthInput.value = config.target_width;
@@ -979,6 +1057,11 @@ function applyUI() {
   deletePdfOrig.checked = config.delete_pdf_originals;
   pdfDpiInput.value = config.pdf_compress_dpi;
   pdfCompressReplace.checked = config.pdf_compress_replace;
+  enableImagesToPdf.checked = config.enable_images_to_pdf;
+  imagesToPdfUseOrig.checked = config.images_to_pdf_use_originals;
+  const origDisabled = !config.enable_images_to_pdf;
+  imagesToPdfOrigRow.classList.toggle("row-disabled", origDisabled);
+  imagesToPdfUseOrig.disabled = origDisabled;
   showNotif.checked = config.show_notifications;
   updateQualitySlider();
   updatePdfQualitySlider();
@@ -1012,6 +1095,14 @@ btnHintClose.addEventListener("click", () => {
 
 formatButtons.forEach(btn => btn.addEventListener("click", () => {
   config.format = btn.dataset.val;
+  applyUI();
+  saveConfig();
+  syncHeight();
+}));
+
+resizeModeButtons.forEach(btn => btn.addEventListener("click", () => {
+  if (config.resize_mode === btn.dataset.val) return;
+  config.resize_mode = btn.dataset.val;
   applyUI();
   saveConfig();
   syncHeight();
@@ -1062,6 +1153,15 @@ deleteOrig.addEventListener("change", () => { config.delete_originals = deleteOr
 pdfMultipageFolder.addEventListener("change", () => { config.pdf_multipage_folder = pdfMultipageFolder.checked; saveConfig(); });
 deletePdfOrig.addEventListener("change", () => { config.delete_pdf_originals = deletePdfOrig.checked; saveConfig(); });
 pdfCompressReplace.addEventListener("change", () => { config.pdf_compress_replace = pdfCompressReplace.checked; saveConfig(); });
+enableImagesToPdf.addEventListener("change", () => {
+  config.enable_images_to_pdf = enableImagesToPdf.checked;
+  applyUI();
+  saveConfig();
+});
+imagesToPdfUseOrig.addEventListener("change", () => {
+  config.images_to_pdf_use_originals = imagesToPdfUseOrig.checked;
+  saveConfig();
+});
 showNotif.addEventListener("change", () => { config.show_notifications = showNotif.checked; saveConfig(); });
 
 applyUI();

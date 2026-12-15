@@ -1,6 +1,7 @@
 pub mod config;
 pub mod pdf;
 pub mod pdf_compress;
+pub mod pdf_merge;
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -9,23 +10,25 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Read, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use fast_image_resize::images::{Image, ImageRef};
+use fast_image_resize::{PixelType, Resizer};
 use image::codecs::avif::AvifEncoder;
-use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::imageops::FilterType;
 use image::metadata::Orientation;
-use image::{DynamicImage, ImageDecoder, ImageReader, Rgb, RgbImage, RgbaImage};
+use image::{DynamicImage, GrayImage, ImageDecoder, ImageReader, Rgb, RgbImage, RgbaImage};
 use libheif_rs::{ColorSpace, HeifContext, LibHeif, RgbChroma};
 use pdfium_render::prelude::Pdfium;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 pub use config::{
-    AppConfig, LanguageMode, OutputFormat, ResolvedLanguage, ThemeMode, detect_system_language,
+    AppConfig, LanguageMode, OutputFormat, ResizeMode, ResolvedLanguage, ThemeMode,
+    detect_system_language,
 };
 
 const WEBP_MAX_DIMENSION: u32 = 16_383;
@@ -39,12 +42,14 @@ pub enum BatchMode {
     #[default]
     Convert,
     PdfCompress,
+    ImagesToPdf,
 }
 
 #[derive(Debug, Clone)]
 pub struct BatchSummary {
     pub total: usize,
     pub succeeded: usize,
+    pub skipped: usize,
     pub failed: usize,
     pub warnings: usize,
     pub bytes_before: u64,
@@ -57,6 +62,8 @@ pub struct BatchSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToastPayload {
     pub succeeded: usize,
+    #[serde(default)]
+    pub skipped: usize,
     pub failed: usize,
     #[serde(default)]
     pub warnings: usize,
@@ -153,6 +160,15 @@ fn normalize_key(path: &Path) -> String {
 fn is_same_extension(path: &Path, target_ext: &str) -> bool {
     path.extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case(target_ext))
+}
+
+fn is_jpeg_path(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| {
+        ext.eq_ignore_ascii_case("jpg")
+            || ext.eq_ignore_ascii_case("jpeg")
+            || ext.eq_ignore_ascii_case("jpe")
+            || ext.eq_ignore_ascii_case("jfif")
+    })
 }
 
 fn clear_readonly(path: &Path) -> bool {
@@ -303,15 +319,136 @@ fn reserve_output_dir(
     }
 }
 
-fn resize_to_target(img: DynamicImage, target_width: u32, no_upscale: bool) -> DynamicImage {
-    let w = img.width();
-    let h = img.height();
-    let target_w = target_width.max(1);
-    if w == target_w || (no_upscale && w < target_w) {
+pub(crate) fn resize_rgb_fast(img: &RgbImage, dst_w: u32, dst_h: u32) -> RgbImage {
+    let (src_w, src_h) = img.dimensions();
+    if src_w == dst_w && src_h == dst_h {
+        return img.clone();
+    }
+    if let Ok(src) = ImageRef::new(src_w, src_h, img.as_raw(), PixelType::U8x3) {
+        let mut dst = Image::new(dst_w, dst_h, PixelType::U8x3);
+        let mut resizer = Resizer::new();
+        if resizer.resize(&src, &mut dst, None).is_ok()
+            && let Some(out) = RgbImage::from_raw(dst_w, dst_h, dst.into_vec())
+        {
+            return out;
+        }
+    }
+    image::imageops::resize(img, dst_w, dst_h, FilterType::Lanczos3)
+}
+
+pub(crate) fn resize_rgba_fast(img: &RgbaImage, dst_w: u32, dst_h: u32) -> RgbaImage {
+    let (src_w, src_h) = img.dimensions();
+    if src_w == dst_w && src_h == dst_h {
+        return img.clone();
+    }
+    if let Ok(src) = ImageRef::new(src_w, src_h, img.as_raw(), PixelType::U8x4) {
+        let mut dst = Image::new(dst_w, dst_h, PixelType::U8x4);
+        let mut resizer = Resizer::new();
+        if resizer.resize(&src, &mut dst, None).is_ok()
+            && let Some(out) = RgbaImage::from_raw(dst_w, dst_h, dst.into_vec())
+        {
+            return out;
+        }
+    }
+    image::imageops::resize(img, dst_w, dst_h, FilterType::Lanczos3)
+}
+
+pub(crate) fn resize_gray_fast(img: &GrayImage, dst_w: u32, dst_h: u32) -> GrayImage {
+    let (src_w, src_h) = img.dimensions();
+    if src_w == dst_w && src_h == dst_h {
+        return img.clone();
+    }
+    if let Ok(src) = ImageRef::new(src_w, src_h, img.as_raw(), PixelType::U8) {
+        let mut dst = Image::new(dst_w, dst_h, PixelType::U8);
+        let mut resizer = Resizer::new();
+        if resizer.resize(&src, &mut dst, None).is_ok()
+            && let Some(out) = GrayImage::from_raw(dst_w, dst_h, dst.into_vec())
+        {
+            return out;
+        }
+    }
+    image::imageops::resize(img, dst_w, dst_h, FilterType::Lanczos3)
+}
+
+pub(crate) fn encode_jpeg_rgb<W: Write>(
+    img: &RgbImage,
+    writer: W,
+    quality: u8,
+) -> Result<(), Box<dyn Error>> {
+    let w = u16::try_from(img.width()).map_err(|_| "JPEG width exceeds 65535 px")?;
+    let h = u16::try_from(img.height()).map_err(|_| "JPEG height exceeds 65535 px")?;
+    let mut encoder = jpeg_encoder::Encoder::new(writer, quality.clamp(1, 100));
+    encoder.set_optimized_huffman_tables(true);
+    encoder.encode(img.as_raw(), w, h, jpeg_encoder::ColorType::Rgb)?;
+    Ok(())
+}
+
+pub(crate) fn encode_jpeg_gray<W: Write>(
+    img: &GrayImage,
+    writer: W,
+    quality: u8,
+) -> Result<(), Box<dyn Error>> {
+    let w = u16::try_from(img.width()).map_err(|_| "JPEG width exceeds 65535 px")?;
+    let h = u16::try_from(img.height()).map_err(|_| "JPEG height exceeds 65535 px")?;
+    let mut encoder = jpeg_encoder::Encoder::new(writer, quality.clamp(1, 100));
+    encoder.set_optimized_huffman_tables(true);
+    encoder.encode(img.as_raw(), w, h, jpeg_encoder::ColorType::Luma)?;
+    Ok(())
+}
+
+fn compute_target_dimensions(
+    w: u32,
+    h: u32,
+    target_size: u32,
+    mode: ResizeMode,
+    no_upscale: bool,
+) -> (u32, u32) {
+    if w == 0 || h == 0 {
+        return (w, h);
+    }
+    let target = target_size.max(1);
+    match mode {
+        ResizeMode::Width => {
+            if w == target || (no_upscale && w < target) {
+                return (w, h);
+            }
+            let new_h = (((target as f64 / w as f64) * h as f64).round() as u32).max(1);
+            (target, new_h)
+        }
+        ResizeMode::MaxSide => {
+            let long_side = w.max(h);
+            if long_side == target || (no_upscale && long_side < target) {
+                return (w, h);
+            }
+            if w >= h {
+                let new_h = (((target as f64 / w as f64) * h as f64).round() as u32).max(1);
+                (target, new_h)
+            } else {
+                let new_w = (((target as f64 / h as f64) * w as f64).round() as u32).max(1);
+                (new_w, target)
+            }
+        }
+    }
+}
+
+pub(crate) fn resize_to_target(
+    img: DynamicImage,
+    target_size: u32,
+    mode: ResizeMode,
+    no_upscale: bool,
+) -> DynamicImage {
+    let (w, h) = (img.width(), img.height());
+    let (new_w, new_h) = compute_target_dimensions(w, h, target_size, mode, no_upscale);
+    if new_w == w && new_h == h {
         return img;
     }
-    let new_height = (((target_w as f64 / w as f64) * h as f64).round() as u32).max(1);
-    img.resize_exact(target_w, new_height, FilterType::Lanczos3)
+    if img.color().has_alpha() {
+        let rgba = img.into_rgba8();
+        DynamicImage::ImageRgba8(resize_rgba_fast(&rgba, new_w, new_h))
+    } else {
+        let rgb = img.into_rgb8();
+        DynamicImage::ImageRgb8(resize_rgb_fast(&rgb, new_w, new_h))
+    }
 }
 
 fn open_standard_image(file_path: &Path) -> Result<DynamicImage, Box<dyn Error>> {
@@ -401,7 +538,10 @@ fn has_ftyp_signature(file_path: &Path) -> bool {
     file.read_exact(&mut header).is_ok() && &header[4..8] == b"ftyp"
 }
 
-fn open_any_image(file_path: &Path, lang: ResolvedLanguage) -> Result<DynamicImage, Box<dyn Error>> {
+pub(crate) fn open_any_image(
+    file_path: &Path,
+    lang: ResolvedLanguage,
+) -> Result<DynamicImage, Box<dyn Error>> {
     match open_standard_image(file_path) {
         Ok(img) => Ok(img),
         Err(std_err) => {
@@ -417,7 +557,7 @@ fn open_any_image(file_path: &Path, lang: ResolvedLanguage) -> Result<DynamicIma
     }
 }
 
-fn flatten_to_rgb_white(img: &DynamicImage) -> RgbImage {
+pub(crate) fn flatten_to_rgb_white(img: &DynamicImage) -> RgbImage {
     if !img.color().has_alpha() {
         return img.to_rgb8();
     }
@@ -452,8 +592,7 @@ fn encode_image_to_path(
             let rgb = flatten_to_rgb_white(img);
             let file = File::create(path)?;
             let mut writer = BufWriter::new(file);
-            let encoder = JpegEncoder::new_with_quality(&mut writer, quality);
-            rgb.write_with_encoder(encoder)?;
+            encode_jpeg_rgb(&rgb, &mut writer, quality)?;
             writer.flush()?;
         }
         OutputFormat::Png => {
@@ -515,22 +654,35 @@ fn encode_image_to_path(
     Ok(())
 }
 
-fn save_image_atomic(
+fn encode_to_temp_file(
     img: &DynamicImage,
-    target_path: &Path,
+    parent: &Path,
     config: &AppConfig,
     lang: ResolvedLanguage,
-) -> Result<(), Box<dyn Error>> {
-    let parent = target_path.parent().unwrap_or_else(|| Path::new(""));
+) -> Result<(PathBuf, u64), Box<dyn Error>> {
     let seq = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
     let tmp_path = parent.join(format!(".imageresizej_tmp_{}_{}", std::process::id(), seq));
     let fs_tmp = to_fs_path(&tmp_path);
-    let fs_target = to_fs_path(target_path);
 
     if let Err(err) = encode_image_to_path(img, &fs_tmp, config, lang) {
         let _ = fs::remove_file(&fs_tmp);
         return Err(err);
     }
+
+    let out_bytes = match fs::metadata(&fs_tmp) {
+        Ok(meta) => meta.len(),
+        Err(err) => {
+            let _ = fs::remove_file(&fs_tmp);
+            return Err(err.into());
+        }
+    };
+
+    Ok((tmp_path, out_bytes))
+}
+
+fn commit_temp_file(tmp_path: &Path, target_path: &Path) -> io::Result<()> {
+    let fs_tmp = to_fs_path(tmp_path);
+    let fs_target = to_fs_path(target_path);
 
     if let Err(err) = fs::rename(&fs_tmp, &fs_target) {
         let retry = if err.kind() == io::ErrorKind::PermissionDenied && clear_readonly(&fs_target) {
@@ -540,11 +692,23 @@ fn save_image_atomic(
         };
         if let Err(err) = retry {
             let _ = fs::remove_file(&fs_tmp);
-            return Err(err.into());
+            return Err(err);
         }
     }
 
     Ok(())
+}
+
+fn save_image_atomic(
+    img: &DynamicImage,
+    target_path: &Path,
+    config: &AppConfig,
+    lang: ResolvedLanguage,
+) -> Result<u64, Box<dyn Error>> {
+    let parent = target_path.parent().unwrap_or_else(|| Path::new(""));
+    let (tmp_path, out_bytes) = encode_to_temp_file(img, parent, config, lang)?;
+    commit_temp_file(&tmp_path, target_path)?;
+    Ok(out_bytes)
 }
 
 fn save_bytes_atomic(bytes: &[u8], target_path: &Path) -> io::Result<()> {
@@ -574,24 +738,52 @@ fn save_bytes_atomic(bytes: &[u8], target_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+enum BatchFileOutcome {
+    Processed {
+        original_bytes: u64,
+        output_bytes: u64,
+        warning: Option<String>,
+    },
+    Skipped,
+}
+
 fn process_single(
     file_path: &Path,
     config: &AppConfig,
     lang: ResolvedLanguage,
     reserved: &Mutex<HashSet<String>>,
-) -> Result<Option<String>, Box<dyn Error>> {
-    if !to_fs_path(file_path).is_file() {
+) -> Result<BatchFileOutcome, Box<dyn Error>> {
+    let fs_path = to_fs_path(file_path);
+    if !fs_path.is_file() {
         return Err(tr(lang, "Файл не найден", "File not found").into());
     }
+    let original_bytes = fs::metadata(&fs_path)?.len();
 
     let img = open_any_image(file_path, lang)?;
     if img.width() == 0 || img.height() == 0 {
         return Err(tr(lang, "Изображение имеет нулевой размер", "Image has zero dimensions").into());
     }
 
-    let resized = resize_to_target(img, config.target_width, config.no_upscale);
+    let resized = resize_to_target(
+        img,
+        config.target_width,
+        config.resize_mode,
+        config.no_upscale,
+    );
+    let parent = file_path.parent().unwrap_or_else(|| Path::new(""));
+    let (tmp_path, output_bytes) = encode_to_temp_file(&resized, parent, config, lang)?;
+
+    let keep_if_not_smaller = config.format == OutputFormat::Jpg
+        && config.quality.clamp(1, 100) < 100
+        && is_jpeg_path(file_path);
+
+    if keep_if_not_smaller && original_bytes > 0 && output_bytes >= original_bytes {
+        let _ = fs::remove_file(to_fs_path(&tmp_path));
+        return Ok(BatchFileOutcome::Skipped);
+    }
+
     let new_path = reserve_output_path(file_path, config, reserved);
-    save_image_atomic(&resized, &new_path, config, lang)?;
+    commit_temp_file(&tmp_path, &new_path)?;
 
     let mut warning = None;
     if config.delete_originals
@@ -606,7 +798,11 @@ fn process_single(
         warning = Some(format!("{msg}: {err}"));
     }
 
-    Ok(warning)
+    Ok(BatchFileOutcome::Processed {
+        original_bytes,
+        output_bytes,
+        warning,
+    })
 }
 
 fn process_single_pdf(
@@ -615,10 +811,12 @@ fn process_single_pdf(
     config: &AppConfig,
     lang: ResolvedLanguage,
     reserved: &Mutex<HashSet<String>>,
-) -> Result<Option<String>, String> {
-    if !to_fs_path(file_path).is_file() {
+) -> Result<BatchFileOutcome, String> {
+    let fs_path = to_fs_path(file_path);
+    if !fs_path.is_file() {
         return Err(tr(lang, "Файл не найден", "File not found").to_string());
     }
+    let original_bytes = fs::metadata(&fs_path).map(|m| m.len()).unwrap_or(0);
 
     let parent = file_path.parent().unwrap_or_else(|| Path::new(""));
     let stem = file_path
@@ -630,6 +828,8 @@ fn process_single_pdf(
 
     let channel_cap = (rayon::current_num_threads() * 2).clamp(4, 16);
     let (tx, rx) = mpsc::sync_channel::<(PathBuf, DynamicImage)>(channel_cap);
+    let output_bytes = AtomicU64::new(0);
+    let out_bytes_ref = &output_bytes;
     let mut output_dir: Option<PathBuf> = None;
 
     let pipeline_res = std::thread::scope(|scope| {
@@ -638,11 +838,15 @@ fn process_single_pdf(
                 .par_bridge()
                 .try_for_each(|(out_path, rendered)| -> Result<(), String> {
                     let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
-                        let resized = resize_to_target(rendered, target_w, true);
+                        let resized =
+                            resize_to_target(rendered, target_w, config.resize_mode, true);
                         save_image_atomic(&resized, &out_path, config, lang)
                     }));
                     match outcome {
-                        Ok(Ok(())) => Ok(()),
+                        Ok(Ok(written)) => {
+                            out_bytes_ref.fetch_add(written, Ordering::Relaxed);
+                            Ok(())
+                        }
                         Ok(Err(err)) => Err(err.to_string()),
                         Err(payload) => {
                             let prefix = tr(lang, "Внутренняя ошибка", "Internal error");
@@ -656,6 +860,7 @@ fn process_single_pdf(
             pdfium,
             file_path,
             target_w,
+            config.resize_mode,
             lang,
             |page_num, total_pages, img| {
                 let out_path = if total_pages == 1 {
@@ -711,7 +916,11 @@ fn process_single_pdf(
         warning = Some(format!("{msg}: {err}"));
     }
 
-    Ok(warning)
+    Ok(BatchFileOutcome::Processed {
+        original_bytes,
+        output_bytes: output_bytes.into_inner(),
+        warning,
+    })
 }
 
 fn append_log_entry(
@@ -778,14 +987,14 @@ pub fn process_batch(paths: &[PathBuf], config: &AppConfig) -> BatchSummary {
     }
     let reserved = Mutex::new(initial_reserved);
 
-    let mut results: Vec<(&Path, Result<Option<String>, String>)> = image_paths
+    let mut results: Vec<(&Path, Result<BatchFileOutcome, String>)> = image_paths
         .par_iter()
         .map(|path| {
             let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
                 process_single(path, config, lang, &reserved)
             }));
             let res = match outcome {
-                Ok(Ok(warning)) => Ok(warning),
+                Ok(Ok(file_outcome)) => Ok(file_outcome),
                 Ok(Err(err)) => Err(err.to_string()),
                 Err(payload) => {
                     let prefix = tr(lang, "Внутренняя ошибка", "Internal error");
@@ -822,14 +1031,23 @@ pub fn process_batch(paths: &[PathBuf], config: &AppConfig) -> BatchSummary {
     }
 
     let mut succeeded = 0;
+    let mut skipped = 0;
     let mut warnings = 0;
+    let mut bytes_before = 0u64;
+    let mut bytes_after = 0u64;
     let mut errors = Vec::new();
     let mut log_path = None;
 
     for (path, res) in results {
         match res {
-            Ok(warning) => {
+            Ok(BatchFileOutcome::Processed {
+                original_bytes,
+                output_bytes,
+                warning,
+            }) => {
                 succeeded += 1;
+                bytes_before = bytes_before.saturating_add(original_bytes);
+                bytes_after = bytes_after.saturating_add(output_bytes);
                 if let Some(warn_msg) = warning {
                     warnings += 1;
                     let written = append_log_entry(path, &warn_msg, true, lang);
@@ -837,6 +1055,9 @@ pub fn process_batch(paths: &[PathBuf], config: &AppConfig) -> BatchSummary {
                         log_path = written;
                     }
                 }
+            }
+            Ok(BatchFileOutcome::Skipped) => {
+                skipped += 1;
             }
             Err(err_msg) => {
                 let written = append_log_entry(path, &err_msg, false, lang);
@@ -851,10 +1072,11 @@ pub fn process_batch(paths: &[PathBuf], config: &AppConfig) -> BatchSummary {
     BatchSummary {
         total: unique_paths.len(),
         succeeded,
+        skipped,
         failed: errors.len(),
         warnings,
-        bytes_before: 0,
-        bytes_after: 0,
+        bytes_before,
+        bytes_after,
         elapsed: start.elapsed(),
         errors,
         log_path,
@@ -866,7 +1088,7 @@ enum PdfCompressFileOutcome {
         original_bytes: u64,
         compressed_bytes: u64,
     },
-    Skipped(String),
+    Skipped,
 }
 
 fn compress_single_pdf(
@@ -920,16 +1142,7 @@ fn compress_single_pdf(
                 compressed_bytes,
             })
         }
-        pdf_compress::PdfCompressOutcome::NotSmaller { .. } => Ok(
-            PdfCompressFileOutcome::Skipped(
-                tr(
-                    lang,
-                    "Не удалось уменьшить размер PDF (файл оставлен без изменений)",
-                    "Could not reduce PDF size (file left unchanged)",
-                )
-                .to_string(),
-            ),
-        ),
+        pdf_compress::PdfCompressOutcome::NotSmaller { .. } => Ok(PdfCompressFileOutcome::Skipped),
     }
 }
 
@@ -945,7 +1158,7 @@ pub fn compress_pdf_batch(paths: &[PathBuf], config: &AppConfig) -> BatchSummary
 
     let reserved = Mutex::new(HashSet::new());
     let mut succeeded = 0;
-    let mut warnings = 0;
+    let mut skipped = 0;
     let mut bytes_before = 0u64;
     let mut bytes_after = 0u64;
     let mut errors = Vec::new();
@@ -972,12 +1185,8 @@ pub fn compress_pdf_batch(paths: &[PathBuf], config: &AppConfig) -> BatchSummary
                 bytes_before = bytes_before.saturating_add(original_bytes);
                 bytes_after = bytes_after.saturating_add(compressed_bytes);
             }
-            Ok(PdfCompressFileOutcome::Skipped(warn_msg)) => {
-                warnings += 1;
-                let written = append_log_entry(path, &warn_msg, true, lang);
-                if log_path.is_none() {
-                    log_path = written;
-                }
+            Ok(PdfCompressFileOutcome::Skipped) => {
+                skipped += 1;
             }
             Err(err_msg) => {
                 let written = append_log_entry(path, &err_msg, false, lang);
@@ -992,13 +1201,147 @@ pub fn compress_pdf_batch(paths: &[PathBuf], config: &AppConfig) -> BatchSummary
     BatchSummary {
         total: unique_paths.len(),
         succeeded,
+        skipped,
         failed: errors.len(),
-        warnings,
+        warnings: 0,
         bytes_before,
         bytes_after,
         elapsed: start.elapsed(),
         errors,
         log_path,
+    }
+}
+
+fn merged_pdf_stem(first_path: &Path, count: usize) -> String {
+    if count > 1
+        && let Some(dir_name) = first_path
+            .parent()
+            .and_then(|p| p.file_name())
+            .map(|s| s.to_string_lossy().into_owned())
+            .filter(|s| !s.trim().is_empty())
+    {
+        return dir_name;
+    }
+    first_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "document".to_string())
+}
+
+pub fn images_to_pdf_batch(paths: &[PathBuf], config: &AppConfig) -> BatchSummary {
+    let start = Instant::now();
+    let lang = config.resolved_language();
+
+    let mut seen = HashSet::with_capacity(paths.len());
+    let mut unique_paths: Vec<&PathBuf> = paths
+        .iter()
+        .filter(|p| seen.insert(normalize_key(p)))
+        .collect();
+    unique_paths.sort_by(|a, b| pdf_merge::compare_paths_naturally(a.as_path(), b.as_path()));
+
+    let results: Vec<_> = unique_paths
+        .par_iter()
+        .map(|path| {
+            let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+                pdf_merge::prepare_image_page(path, config, lang)
+            }));
+            let res = match outcome {
+                Ok(inner) => inner,
+                Err(payload) => {
+                    let prefix = tr(lang, "Внутренняя ошибка", "Internal error");
+                    Err(format!("{prefix}: {}", panic_message(payload)))
+                }
+            };
+            (path.as_path(), res)
+        })
+        .collect();
+
+    let mut pages = Vec::with_capacity(results.len());
+    let mut first_ok_path: Option<&Path> = None;
+    let mut bytes_before = 0u64;
+    let mut errors = Vec::new();
+    let mut log_path = None;
+
+    for (path, res) in results {
+        match res {
+            Ok((page, orig_bytes)) => {
+                if first_ok_path.is_none() {
+                    first_ok_path = Some(path);
+                }
+                bytes_before = bytes_before.saturating_add(orig_bytes);
+                pages.push(page);
+            }
+            Err(err_msg) => {
+                let written = append_log_entry(path, &err_msg, false, lang);
+                if log_path.is_none() {
+                    log_path = written;
+                }
+                errors.push(format!("{}: {err_msg}", path.display()));
+            }
+        }
+    }
+
+    let Some(anchor_path) = first_ok_path else {
+        return BatchSummary {
+            total: unique_paths.len(),
+            succeeded: 0,
+            skipped: 0,
+            failed: errors.len(),
+            warnings: 0,
+            bytes_before: 0,
+            bytes_after: 0,
+            elapsed: start.elapsed(),
+            errors,
+            log_path,
+        };
+    };
+
+    let parent = anchor_path.parent().unwrap_or_else(|| Path::new(""));
+    let stem = merged_pdf_stem(anchor_path, pages.len());
+    let reserved = Mutex::new(HashSet::new());
+    let target_path = reserve_named_output_path(parent, &stem, "pdf", &reserved);
+
+    let save_res = pdf_merge::build_pdf_bytes(&pages, lang).and_then(|pdf_bytes| {
+        save_bytes_atomic(&pdf_bytes, &target_path).map_err(|e| {
+            let prefix = tr(lang, "Не удалось сохранить PDF", "Failed to save PDF");
+            format!("{prefix}: {e}")
+        })?;
+        Ok(pdf_bytes.len() as u64)
+    });
+
+    match save_res {
+        Ok(bytes_after) => BatchSummary {
+            total: unique_paths.len(),
+            succeeded: pages.len(),
+            skipped: 0,
+            failed: errors.len(),
+            warnings: 0,
+            bytes_before,
+            bytes_after,
+            elapsed: start.elapsed(),
+            errors,
+            log_path,
+        },
+        Err(err_msg) => {
+            let written = append_log_entry(&target_path, &err_msg, false, lang);
+            if log_path.is_none() {
+                log_path = written;
+            }
+            errors.push(format!("{}: {err_msg}", target_path.display()));
+            BatchSummary {
+                total: unique_paths.len(),
+                succeeded: 0,
+                skipped: 0,
+                failed: errors.len(),
+                warnings: 0,
+                bytes_before: 0,
+                bytes_after: 0,
+                elapsed: start.elapsed(),
+                errors,
+                log_path,
+            }
+        }
     }
 }
 
@@ -1097,6 +1440,70 @@ mod tests {
         writer.flush().unwrap();
     }
 
+    fn write_noisy_jpeg(path: &Path, w: u32, h: u32, quality: u8) {
+        let mut img = RgbImage::new(w, h);
+        let mut state = 0x51a7_29c3u32;
+        for (x, y, px) in img.enumerate_pixels_mut() {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let n = ((state >> 24) as u8) & 0x3F;
+            *px = Rgb([
+                ((x * 255 / w.max(1)) as u8).wrapping_add(n),
+                ((y * 255 / h.max(1)) as u8).wrapping_add(n),
+                (((x ^ y) & 0xFF) as u8).wrapping_add(n),
+            ]);
+        }
+        let fs_path = to_fs_path(path);
+        let file = File::create(&fs_path).unwrap();
+        let mut writer = BufWriter::new(file);
+        encode_jpeg_rgb(&img, &mut writer, quality).unwrap();
+        writer.flush().unwrap();
+    }
+
+    #[test]
+    fn fast_resize_helpers_preserve_dimensions_and_colors() {
+        let rgb = RgbImage::from_pixel(120, 60, Rgb([20, 140, 220]));
+        let rgb_out = resize_rgb_fast(&rgb, 40, 20);
+        assert_eq!(rgb_out.dimensions(), (40, 20));
+        assert_eq!(rgb_out.get_pixel(20, 10).0, [20, 140, 220]);
+
+        let rgba = RgbaImage::from_pixel(80, 80, Rgba([200, 50, 10, 128]));
+        let rgba_out = resize_rgba_fast(&rgba, 32, 32);
+        assert_eq!(rgba_out.dimensions(), (32, 32));
+        let px = rgba_out.get_pixel(16, 16).0;
+        assert!(px[0].abs_diff(200) <= 1);
+        assert!(px[1].abs_diff(50) <= 1);
+        assert!(px[2].abs_diff(10) <= 1);
+        assert_eq!(px[3], 128);
+
+        let gray = GrayImage::from_pixel(90, 45, image::Luma([180]));
+        let gray_out = resize_gray_fast(&gray, 30, 15);
+        assert_eq!(gray_out.dimensions(), (30, 15));
+        assert_eq!(gray_out.get_pixel(15, 7).0, [180]);
+    }
+
+    #[test]
+    fn optimized_huffman_jpeg_is_smaller_and_decodable() {
+        let mut img = RgbImage::new(256, 256);
+        for (x, y, px) in img.enumerate_pixels_mut() {
+            *px = Rgb([(x % 256) as u8, (y % 256) as u8, ((x ^ y) % 256) as u8]);
+        }
+
+        let mut opt_buf = Vec::new();
+        encode_jpeg_rgb(&img, &mut opt_buf, 85).unwrap();
+
+        let mut std_buf = Vec::new();
+        img.write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(
+            &mut std_buf,
+            85,
+        ))
+        .unwrap();
+
+        assert!(opt_buf.len() < std_buf.len());
+        let decoded = image::load_from_memory_with_format(&opt_buf, image::ImageFormat::Jpeg)
+            .unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (256, 256));
+    }
+
     #[test]
     fn format_utc_timestamp_known_dates() {
         assert_eq!(format_utc_timestamp(0), "1970-01-01 00:00:00 UTC");
@@ -1121,7 +1528,10 @@ mod tests {
         };
         let summary = process_batch(std::slice::from_ref(&src), &downscale_cfg);
         assert_eq!(summary.succeeded, 1);
+        assert_eq!(summary.skipped, 0);
         assert_eq!(summary.failed, 0);
+        assert!(summary.bytes_before > 0);
+        assert!(summary.bytes_after > 0);
 
         let resized_path = dir.path().join("sample (1).png");
         let resized = image::open(&resized_path).unwrap();
@@ -1140,6 +1550,55 @@ mod tests {
         let kept_path = dir.path().join("sample (2).png");
         let kept = image::open(&kept_path).unwrap();
         assert_eq!((kept.width(), kept.height()), (400, 200));
+    }
+
+    #[test]
+    fn max_side_resize_handles_portrait_landscape_and_no_upscale() {
+        let dir = TempWorkDir::new("max_side");
+        let portrait = dir.path().join("portrait.png");
+        let landscape = dir.path().join("landscape.png");
+        write_test_png(&portrait, 400, 800);
+        write_test_png(&landscape, 800, 400);
+
+        let downscale_cfg = AppConfig {
+            format: OutputFormat::Png,
+            target_width: 500,
+            resize_mode: ResizeMode::MaxSide,
+            no_upscale: true,
+            delete_originals: false,
+            ..AppConfig::default()
+        };
+        let summary = process_batch(&[portrait.clone(), landscape.clone()], &downscale_cfg);
+        assert_eq!(summary.succeeded, 2);
+        assert_eq!(summary.failed, 0);
+
+        let p_out = image::open(dir.path().join("portrait (1).png")).unwrap();
+        assert_eq!((p_out.width(), p_out.height()), (250, 500));
+
+        let l_out = image::open(dir.path().join("landscape (1).png")).unwrap();
+        assert_eq!((l_out.width(), l_out.height()), (500, 250));
+
+        let no_up_cfg = AppConfig {
+            format: OutputFormat::Png,
+            target_width: 1000,
+            resize_mode: ResizeMode::MaxSide,
+            no_upscale: true,
+            delete_originals: false,
+            ..AppConfig::default()
+        };
+        let summary_no_up = process_batch(std::slice::from_ref(&portrait), &no_up_cfg);
+        assert_eq!(summary_no_up.succeeded, 1);
+        let p_kept = image::open(dir.path().join("portrait (2).png")).unwrap();
+        assert_eq!((p_kept.width(), p_kept.height()), (400, 800));
+
+        let upscale_cfg = AppConfig {
+            no_upscale: false,
+            ..no_up_cfg
+        };
+        let summary_up = process_batch(std::slice::from_ref(&portrait), &upscale_cfg);
+        assert_eq!(summary_up.succeeded, 1);
+        let p_up = image::open(dir.path().join("portrait (3).png")).unwrap();
+        assert_eq!((p_up.width(), p_up.height()), (500, 1000));
     }
 
     #[test]
@@ -1175,17 +1634,17 @@ mod tests {
         let png = dir.path().join("photo.png");
         let jpg = dir.path().join("photo.jpg");
         write_test_png(&png, 100, 100);
-        RgbImage::from_pixel(100, 100, Rgb([10, 20, 30]))
-            .save(&jpg)
-            .unwrap();
+        write_noisy_jpeg(&jpg, 100, 100, 95);
 
         let cfg = AppConfig {
             format: OutputFormat::Jpg,
+            quality: 100,
             delete_originals: false,
             ..AppConfig::default()
         };
         let summary = process_batch(&[png, jpg], &cfg);
         assert_eq!(summary.succeeded, 2);
+        assert_eq!(summary.skipped, 0);
         assert_eq!(summary.failed, 0);
         assert!(dir.path().join("photo (1).jpg").is_file());
         assert!(dir.path().join("photo (2).jpg").is_file());
@@ -1195,9 +1654,7 @@ mod tests {
     fn readonly_file_overwrite_in_place() {
         let dir = TempWorkDir::new("readonly");
         let jpg = dir.path().join("locked.jpg");
-        RgbImage::from_pixel(300, 150, Rgb([80, 90, 100]))
-            .save(&jpg)
-            .unwrap();
+        write_noisy_jpeg(&jpg, 300, 150, 95);
 
         let mut perms = fs::metadata(&jpg).unwrap().permissions();
         perms.set_readonly(true);
@@ -1207,15 +1664,110 @@ mod tests {
             format: OutputFormat::Jpg,
             target_width: 120,
             no_upscale: true,
+            quality: 90,
             delete_originals: true,
             ..AppConfig::default()
         };
         let summary = process_batch(std::slice::from_ref(&jpg), &cfg);
         assert_eq!(summary.succeeded, 1);
+        assert_eq!(summary.skipped, 0);
         assert_eq!(summary.failed, 0);
+        assert!(summary.bytes_after < summary.bytes_before);
 
         let updated = image::open(&jpg).unwrap();
         assert_eq!((updated.width(), updated.height()), (120, 60));
+    }
+
+    #[test]
+    fn jpg_to_jpg_skips_when_not_smaller_and_quality_below_100() {
+        let dir = TempWorkDir::new("jpg_skip");
+        let jpg = dir.path().join("small.jpg");
+        let jpeg = dir.path().join("small_alt.jpeg");
+        write_noisy_jpeg(&jpg, 120, 120, 30);
+        write_noisy_jpeg(&jpeg, 120, 120, 30);
+        let orig_jpg = fs::read(&jpg).unwrap();
+        let orig_jpeg = fs::read(&jpeg).unwrap();
+
+        let compress_cfg = AppConfig {
+            format: OutputFormat::Jpg,
+            target_width: 1024,
+            no_upscale: true,
+            quality: 95,
+            delete_originals: true,
+            ..AppConfig::default()
+        };
+        let summary = process_batch(&[jpg.clone(), jpeg.clone()], &compress_cfg);
+        assert_eq!(summary.succeeded, 0);
+        assert_eq!(summary.skipped, 2);
+        assert_eq!(summary.warnings, 0);
+        assert_eq!(summary.failed, 0);
+        assert_eq!(summary.bytes_before, 0);
+        assert_eq!(summary.bytes_after, 0);
+        assert!(summary.log_path.is_none());
+        assert!(!dir.path().join("log.txt").exists());
+        assert_eq!(fs::read(&jpg).unwrap(), orig_jpg);
+        assert_eq!(fs::read(&jpeg).unwrap(), orig_jpeg);
+        assert!(!dir.path().join("small_alt.jpg").exists());
+
+        let convert_cfg = AppConfig {
+            format: OutputFormat::Jpg,
+            target_width: 1024,
+            no_upscale: true,
+            quality: 100,
+            delete_originals: false,
+            ..AppConfig::default()
+        };
+        let summary_full = process_batch(&[jpg.clone(), jpeg.clone()], &convert_cfg);
+        assert_eq!(summary_full.succeeded, 2);
+        assert_eq!(summary_full.skipped, 0);
+        assert!(summary_full.bytes_after > summary_full.bytes_before);
+        assert!(dir.path().join("small (1).jpg").is_file());
+        assert!(dir.path().join("small_alt.jpg").is_file());
+    }
+
+    #[test]
+    fn jpg_to_jpg_saves_when_smaller_and_tracks_bytes() {
+        let dir = TempWorkDir::new("jpg_smaller");
+        let src = dir.path().join("photo.jpg");
+        write_noisy_jpeg(&src, 400, 400, 98);
+        let orig_len = fs::metadata(&src).unwrap().len();
+
+        let cfg = AppConfig {
+            format: OutputFormat::Jpg,
+            target_width: 200,
+            no_upscale: true,
+            quality: 75,
+            delete_originals: true,
+            ..AppConfig::default()
+        };
+        let summary = process_batch(std::slice::from_ref(&src), &cfg);
+        assert_eq!(summary.succeeded, 1);
+        assert_eq!(summary.skipped, 0);
+        assert_eq!(summary.failed, 0);
+        assert_eq!(summary.bytes_before, orig_len);
+        assert!(summary.bytes_after > 0 && summary.bytes_after < orig_len);
+        assert_eq!(fs::metadata(&src).unwrap().len(), summary.bytes_after);
+    }
+
+    #[test]
+    fn png_to_jpg_converts_even_when_output_is_larger() {
+        let dir = TempWorkDir::new("png_to_jpg_larger");
+        let src = dir.path().join("tiny.png");
+        write_test_png(&src, 16, 16);
+
+        let cfg = AppConfig {
+            format: OutputFormat::Jpg,
+            target_width: 1024,
+            no_upscale: true,
+            quality: 95,
+            delete_originals: false,
+            ..AppConfig::default()
+        };
+        let summary = process_batch(std::slice::from_ref(&src), &cfg);
+        assert_eq!(summary.succeeded, 1);
+        assert_eq!(summary.skipped, 0);
+        assert!(summary.bytes_after > summary.bytes_before);
+        assert!(dir.path().join("tiny.jpg").is_file());
     }
 
     #[test]
@@ -1322,6 +1874,7 @@ mod tests {
     fn toast_payload_defaults_warnings_when_omitted() {
         let json = r#"{"succeeded":3,"failed":0,"elapsed_ms":120,"format":"jpg","theme":"system","language":"en","log_path":null}"#;
         let payload: ToastPayload = serde_json::from_str(json).unwrap();
+        assert_eq!(payload.skipped, 0);
         assert_eq!(payload.warnings, 0);
         assert_eq!(payload.mode, BatchMode::Convert);
         assert_eq!(payload.bytes_before, 0);
@@ -1345,6 +1898,7 @@ mod tests {
 
         let first = compress_pdf_batch(std::slice::from_ref(&src), &cfg);
         assert_eq!(first.succeeded, 1);
+        assert_eq!(first.skipped, 0);
         assert_eq!(first.warnings, 0);
         assert_eq!(first.failed, 0);
         assert_eq!(first.bytes_before, original.len() as u64);
@@ -1381,6 +1935,7 @@ mod tests {
 
         let summary = compress_pdf_batch(std::slice::from_ref(&src), &cfg);
         assert_eq!(summary.succeeded, 1, "errors: {:?}", summary.errors);
+        assert_eq!(summary.skipped, 0);
         assert_eq!(summary.warnings, 0);
         assert_eq!(summary.failed, 0);
         assert!(fs::metadata(&src).unwrap().len() < original.len() as u64);
@@ -1388,7 +1943,7 @@ mod tests {
     }
 
     #[test]
-    fn compress_pdf_batch_skips_non_compressible_with_warning_and_log() {
+    fn compress_pdf_batch_skips_non_compressible_without_log() {
         let dir = TempWorkDir::new("pdf_compress_skip");
         let src = dir.path().join("vector.pdf");
         let original = pdf_compress::tests::sample_text_only_pdf();
@@ -1404,15 +1959,13 @@ mod tests {
 
         let summary = compress_pdf_batch(std::slice::from_ref(&src), &cfg);
         assert_eq!(summary.succeeded, 0);
-        assert_eq!(summary.warnings, 1);
+        assert_eq!(summary.skipped, 1);
+        assert_eq!(summary.warnings, 0);
         assert_eq!(summary.failed, 0);
+        assert!(summary.log_path.is_none());
+        assert!(!dir.path().join("log.txt").exists());
         assert!(!dir.path().join("vector_144_75.pdf").exists());
         assert_eq!(fs::read(&src).unwrap(), original);
-
-        let log_path = summary.log_path.expect("log_path should be set");
-        let log_text = fs::read_to_string(&log_path).unwrap();
-        assert!(log_text.contains("Warning for file"));
-        assert!(log_text.contains("vector.pdf"));
     }
 
     #[test]
@@ -1427,9 +1980,91 @@ mod tests {
         };
         let summary = compress_pdf_batch(&[png], &cfg);
         assert_eq!(summary.succeeded, 0);
+        assert_eq!(summary.skipped, 0);
         assert_eq!(summary.warnings, 0);
         assert_eq!(summary.failed, 1);
         assert!(summary.errors[0].contains("not a PDF"));
+    }
+
+    #[test]
+    fn images_to_pdf_batch_merges_in_natural_order_and_preserves_originals() {
+        let dir = TempWorkDir::new("images_to_pdf_order");
+        let scans = dir.path().join("Scans");
+        fs::create_dir(&scans).unwrap();
+
+        let p10 = scans.join("page_10.png");
+        let p2 = scans.join("page_2.png");
+        let p1 = scans.join("page_1.png");
+        write_test_png(&p10, 100, 100);
+        write_test_png(&p2, 200, 100);
+        write_test_png(&p1, 300, 100);
+
+        let cfg = AppConfig {
+            target_width: 1024,
+            no_upscale: true,
+            quality: 85,
+            delete_originals: true,
+            language: LanguageMode::En,
+            ..AppConfig::default()
+        };
+
+        let summary = images_to_pdf_batch(&[p10.clone(), p2.clone(), p1.clone()], &cfg);
+        assert_eq!(summary.total, 3);
+        assert_eq!(summary.succeeded, 3);
+        assert_eq!(summary.failed, 0);
+        assert!(summary.bytes_before > 0);
+        assert!(summary.bytes_after > 0);
+        assert!(summary.log_path.is_none());
+
+        assert!(p1.is_file());
+        assert!(p2.is_file());
+        assert!(p10.is_file());
+
+        let out_pdf = scans.join("Scans.pdf");
+        assert!(out_pdf.is_file());
+        let doc = lopdf::Document::load(&out_pdf).unwrap();
+        let page_ids: Vec<_> = doc.get_pages().into_values().collect();
+        assert_eq!(page_ids.len(), 3);
+
+        let widths: Vec<f32> = page_ids
+            .into_iter()
+            .map(|id| {
+                let page_dict = doc.get_object(id).unwrap().as_dict().unwrap();
+                let media_box = page_dict.get(b"MediaBox").unwrap().as_array().unwrap();
+                media_box[2].as_float().unwrap()
+            })
+            .collect();
+        assert!(widths[0] > widths[1] && widths[1] > widths[2]);
+
+        let second = images_to_pdf_batch(&[p1, p2], &cfg);
+        assert_eq!(second.succeeded, 2);
+        assert!(scans.join("Scans (1).pdf").is_file());
+    }
+
+    #[test]
+    fn images_to_pdf_batch_uses_file_stem_for_single_and_logs_invalid() {
+        let dir = TempWorkDir::new("images_to_pdf_single");
+        let single = dir.path().join("certificate.png");
+        write_test_png(&single, 160, 120);
+
+        let cfg = AppConfig {
+            language: LanguageMode::En,
+            ..AppConfig::default()
+        };
+        let ok = images_to_pdf_batch(std::slice::from_ref(&single), &cfg);
+        assert_eq!(ok.succeeded, 1);
+        assert_eq!(ok.failed, 0);
+        assert!(dir.path().join("certificate.pdf").is_file());
+
+        let missing = dir.path().join("absent.jpg");
+        let pdf_src = dir.path().join("already.pdf");
+        fs::write(&pdf_src, b"%PDF-1.5").unwrap();
+        let bad = images_to_pdf_batch(&[missing, pdf_src], &cfg);
+        assert_eq!(bad.succeeded, 0);
+        assert_eq!(bad.failed, 2);
+        assert_eq!(bad.bytes_before, 0);
+        assert_eq!(bad.bytes_after, 0);
+        assert!(bad.log_path.is_some());
     }
 
     #[cfg(windows)]

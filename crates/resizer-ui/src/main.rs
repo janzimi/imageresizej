@@ -99,6 +99,116 @@ fn log_ui_error(msg: &str) {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn format_desktop_exec_bin(path: &str) -> String {
+    if path.chars().any(|c| c.is_whitespace() || c == '"' || c == '\\') {
+        let escaped = path.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("\"{escaped}\"")
+    } else {
+        path.to_string()
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn render_linux_image_servicemenu(worker_path: &str, enable_images_to_pdf: bool) -> String {
+    let exec_bin = format_desktop_exec_bin(worker_path);
+    let actions = if enable_images_to_pdf {
+        "resize;images_to_pdf;"
+    } else {
+        "resize;"
+    };
+    let mut out = format!(
+        "[Desktop Entry]\n\
+Type=Service\n\
+MimeType=image/jpeg;image/png;image/webp;image/heif;image/heic;image/avif;image/bmp;image/tiff;\n\
+TryExec={worker_path}\n\
+Actions={actions}\n\
+X-KDE-Priority=TopLevel\n\
+\n\
+[Desktop Action resize]\n\
+Name=Compress with ImageResizerJ\n\
+Name[ru]=Сжать с ImageResizerJ\n\
+Icon=imageresizej\n\
+Exec={exec_bin} %F\n"
+    );
+    if enable_images_to_pdf {
+        out.push_str(&format!(
+            "\n\
+[Desktop Action images_to_pdf]\n\
+Name=Merge to PDF (ImageResizerJ)\n\
+Name[ru]=Собрать в PDF (ImageResizerJ)\n\
+Icon=imageresizej-pdf\n\
+Exec={exec_bin} --images-to-pdf %F\n"
+        ));
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
+fn user_kio_servicemenu_path() -> Option<std::path::PathBuf> {
+    let data_home = env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local").join("share"))
+        })?;
+    Some(
+        data_home
+            .join("kio")
+            .join("servicemenus")
+            .join("imageresizej.desktop"),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn sync_linux_image_servicemenu(enable_images_to_pdf: bool) {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    let Some(worker_path) = env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("resizer-worker")))
+        .filter(|p| p.is_file())
+    else {
+        return;
+    };
+    let Some(worker_str) = worker_path.to_str() else {
+        return;
+    };
+    let Some(user_menu) = user_kio_servicemenu_path() else {
+        return;
+    };
+
+    let is_system_worker = worker_path == Path::new("/usr/bin/resizer-worker")
+        || worker_path == Path::new("/usr/local/bin/resizer-worker");
+    let has_system_menu = Path::new("/usr/share/kio/servicemenus/imageresizej.desktop").is_file()
+        || Path::new("/usr/local/share/kio/servicemenus/imageresizej.desktop").is_file();
+
+    if enable_images_to_pdf && is_system_worker && has_system_menu {
+        if user_menu.exists()
+            && let Err(e) = fs::remove_file(&user_menu)
+        {
+            log_ui_error(&format!("Failed to remove user servicemenu override: {e}"));
+        }
+        return;
+    }
+
+    if let Some(parent) = user_menu.parent()
+        && let Err(e) = fs::create_dir_all(parent)
+    {
+        log_ui_error(&format!("Failed to create servicemenus dir: {e}"));
+        return;
+    }
+
+    let content = render_linux_image_servicemenu(worker_str, enable_images_to_pdf);
+    if let Err(e) = fs::write(&user_menu, content) {
+        log_ui_error(&format!("Failed to write user servicemenu: {e}"));
+        return;
+    }
+    let _ = fs::set_permissions(&user_menu, fs::Permissions::from_mode(0o755));
+}
+
 #[cfg(target_os = "windows")]
 fn enable_minimize_box(window: &Window) {
     use tao::platform::windows::WindowExtWindows;
@@ -299,6 +409,9 @@ fn run_settings() {
                     IpcMessage::Save { config } => {
                         if let Err(e) = config.save() {
                             log_ui_error(&format!("Config save error: {e}"));
+                        } else {
+                            #[cfg(target_os = "linux")]
+                            sync_linux_image_servicemenu(config.enable_images_to_pdf);
                         }
                     }
                     IpcMessage::Drag => {
@@ -635,5 +748,20 @@ mod tests {
             ),
             UiMode::ExitSilent
         );
+    }
+
+    #[test]
+    fn render_linux_image_servicemenu_toggles_images_to_pdf_action() {
+        let enabled = render_linux_image_servicemenu("/usr/bin/resizer-worker", true);
+        assert!(enabled.contains("TryExec=/usr/bin/resizer-worker\n"));
+        assert!(enabled.contains("Actions=resize;images_to_pdf;\n"));
+        assert!(enabled.contains("[Desktop Action images_to_pdf]\n"));
+        assert!(enabled.contains("Exec=/usr/bin/resizer-worker --images-to-pdf %F\n"));
+
+        let disabled = render_linux_image_servicemenu("/home/my user/bin/resizer-worker", false);
+        assert!(disabled.contains("TryExec=/home/my user/bin/resizer-worker\n"));
+        assert!(disabled.contains("Actions=resize;\n"));
+        assert!(disabled.contains("Exec=\"/home/my user/bin/resizer-worker\" %F\n"));
+        assert!(!disabled.contains("images_to_pdf"));
     }
 }

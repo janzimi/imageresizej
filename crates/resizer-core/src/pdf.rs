@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use image::{DynamicImage, RgbImage};
 use pdfium_render::prelude::*;
 
-use crate::config::ResolvedLanguage;
+use crate::config::{ResizeMode, ResolvedLanguage};
 use crate::to_fs_path;
 
 const SUPERSAMPLE_CAP: u32 = 4096;
@@ -23,14 +23,30 @@ pub fn is_pdf_path(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
 }
 
-pub fn compute_render_width(target_width: u32, page_w_pt: f32, page_h_pt: f32) -> u32 {
-    let target_w = target_width.clamp(1, MAX_RENDER_DIM);
-    let mut render_w = target_w
-        .saturating_mul(2)
-        .min(SUPERSAMPLE_CAP)
-        .max(target_w);
+pub fn compute_render_width(
+    target_size: u32,
+    resize_mode: ResizeMode,
+    page_w_pt: f32,
+    page_h_pt: f32,
+) -> u32 {
+    let target = target_size.clamp(1, MAX_RENDER_DIM);
+    let supersampled = target.saturating_mul(2).min(SUPERSAMPLE_CAP).max(target);
 
-    if page_w_pt.is_finite() && page_h_pt.is_finite() && page_w_pt > 0.0 && page_h_pt > 0.0 {
+    let has_valid_dims =
+        page_w_pt.is_finite() && page_h_pt.is_finite() && page_w_pt > 0.0 && page_h_pt > 0.0;
+
+    let mut render_w = if resize_mode == ResizeMode::MaxSide
+        && has_valid_dims
+        && page_h_pt > page_w_pt
+    {
+        ((supersampled as f64) * (page_w_pt as f64 / page_h_pt as f64))
+            .ceil()
+            .clamp(1.0, MAX_RENDER_DIM as f64) as u32
+    } else {
+        supersampled
+    };
+
+    if has_valid_dims {
         let ratio = page_h_pt as f64 / page_w_pt as f64;
         let est_h = render_w as f64 * ratio;
         if est_h > MAX_RENDER_DIM as f64 {
@@ -181,7 +197,8 @@ fn format_open_error(err: &PdfiumError, lang: ResolvedLanguage) -> String {
 pub fn render_pdf_pages<F>(
     pdfium: &Pdfium,
     file_path: &Path,
-    target_width: u32,
+    target_size: u32,
+    resize_mode: ResizeMode,
     lang: ResolvedLanguage,
     mut on_page: F,
 ) -> Result<usize, String>
@@ -203,7 +220,12 @@ where
     }
 
     for (idx, page) in document.pages().iter().enumerate() {
-        let render_w = compute_render_width(target_width, page.width().value, page.height().value);
+        let render_w = compute_render_width(
+            target_size,
+            resize_mode,
+            page.width().value,
+            page.height().value,
+        );
         let config = PdfRenderConfig::new()
             .set_target_width(render_w as Pixels)
             .set_maximum_height(MAX_RENDER_DIM as Pixels)
@@ -245,10 +267,42 @@ mod tests {
 
     #[test]
     fn compute_render_width_supersamples_and_caps() {
-        assert_eq!(compute_render_width(1024, 595.0, 842.0), 2048);
-        assert_eq!(compute_render_width(2500, 595.0, 842.0), 4096);
-        assert_eq!(compute_render_width(5000, 842.0, 595.0), 5000);
-        assert_eq!(compute_render_width(1024, 100.0, 1000.0), 819);
+        assert_eq!(
+            compute_render_width(1024, ResizeMode::Width, 595.0, 842.0),
+            2048
+        );
+        assert_eq!(
+            compute_render_width(2500, ResizeMode::Width, 595.0, 842.0),
+            4096
+        );
+        assert_eq!(
+            compute_render_width(5000, ResizeMode::Width, 842.0, 595.0),
+            5000
+        );
+        assert_eq!(
+            compute_render_width(1024, ResizeMode::Width, 100.0, 1000.0),
+            819
+        );
+    }
+
+    #[test]
+    fn compute_render_width_respects_max_side_on_portrait_pages() {
+        assert_eq!(
+            compute_render_width(1024, ResizeMode::MaxSide, 595.0, 842.0),
+            1448
+        );
+        assert_eq!(
+            compute_render_width(2500, ResizeMode::MaxSide, 595.0, 842.0),
+            2895
+        );
+        assert_eq!(
+            compute_render_width(1024, ResizeMode::MaxSide, 842.0, 595.0),
+            2048
+        );
+        assert_eq!(
+            compute_render_width(1024, ResizeMode::MaxSide, 100.0, 1000.0),
+            205
+        );
     }
 
     #[test]
@@ -277,8 +331,18 @@ mod tests {
 
     #[test]
     fn compute_render_width_handles_non_finite_page_size() {
-        assert_eq!(compute_render_width(1024, f32::NAN, 842.0), 2048);
-        assert_eq!(compute_render_width(1024, 595.0, f32::INFINITY), 2048);
+        assert_eq!(
+            compute_render_width(1024, ResizeMode::Width, f32::NAN, 842.0),
+            2048
+        );
+        assert_eq!(
+            compute_render_width(1024, ResizeMode::Width, 595.0, f32::INFINITY),
+            2048
+        );
+        assert_eq!(
+            compute_render_width(1024, ResizeMode::MaxSide, f32::NAN, 842.0),
+            2048
+        );
     }
 
     #[test]
