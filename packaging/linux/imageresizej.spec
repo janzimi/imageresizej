@@ -4,7 +4,7 @@
 %add_findprov_skiplist %_libdir/imageresizej/*
 
 Name:           imageresizej
-Version:        0.4.0
+Version:        0.5.0
 Release:        alt1
 Summary:        Fast batch image and PDF resizer and converter
 License:        MIT
@@ -16,8 +16,8 @@ ExclusiveArch:  x86_64
 
 %description
 ImageResizerJ is a fast desktop utility for batch resizing and converting
-images (JPG, PNG, WebP, AVIF, HEIC), exporting PDF pages, and compressing PDF
-documents with KDE Dolphin context menu integration.
+images (JPG, PNG, WebP, AVIF, HEIC), exporting PDF pages, compressing PDF
+documents, and merging images into PDF with KDE Dolphin context menu integration.
 
 %install
 install -Dm0755 "%{target_dir}/release/imageresizej" \
@@ -59,6 +59,13 @@ update-desktop-database -q /usr/share/applications >/dev/null 2>&1 || :
 %_datadir/kio/servicemenus/imageresizej-pdf.desktop
 
 %changelog
+* Wed Dec 16 2026 Vladimir Piskov <1oblivka@mail.ru> 0.5.0-alt1
+- Add images-to-PDF merging with natural sorting, originals mode, and optional context menu toggle
+- Add resize mode switcher (by width / by longest side)
+- Accelerate resizing (fast_image_resize SIMD) and JPEG compression (optimized Huffman + adaptive JPG quality)
+- Improve notifications with bidirectional size delta and separate unchanged counter
+- Add About dialog with version info, repository links, and update checker
+
 * Wed Dec 02 2026 Vladimir Piskov <1oblivka@mail.ru> 0.4.0-alt1
 - Add PDF to images conversion via PDFium with streaming parallel pipeline
 - Add PDF-to-PDF compression (lopdf + rayon) preserving selectable text and separate Dolphin menu action

@@ -1,5 +1,6 @@
 use std::cmp::Ordering;
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 
 use lopdf::{Dictionary, Document, Object, Stream};
@@ -168,10 +169,11 @@ pub fn prepare_image_page(
     ))
 }
 
-pub fn build_pdf_bytes(
-    pages: &[PreparedPage],
+pub fn write_pdf<W: Write>(
+    pages: Vec<PreparedPage>,
+    writer: &mut W,
     lang: ResolvedLanguage,
-) -> Result<Vec<u8>, String> {
+) -> Result<(), String> {
     if pages.is_empty() {
         return Err(tr(
             lang,
@@ -181,9 +183,10 @@ pub fn build_pdf_bytes(
         .to_string());
     }
 
+    let page_count = pages.len();
     let mut doc = Document::with_version("1.5");
     let pages_id = doc.new_object_id();
-    let mut page_refs = Vec::with_capacity(pages.len());
+    let mut page_refs = Vec::with_capacity(page_count);
 
     for page in pages {
         let mut img_dict = Dictionary::new();
@@ -196,11 +199,13 @@ pub fn build_pdf_bytes(
         img_dict.set("Filter", Object::Name(b"DCTDecode".to_vec()));
         img_dict.set("Length", Object::Integer(page.jpeg_bytes.len() as i64));
 
-        let mut img_stream = Stream::new(img_dict, page.jpeg_bytes.clone());
+        let mut img_stream = Stream::new(img_dict, page.jpeg_bytes);
         img_stream.allows_compression = false;
         let img_id = doc.add_object(Object::Stream(img_stream));
 
-        let (page_w, page_h) = compute_page_size_pt(page.width, page.height);
+        let (raw_w, raw_h) = compute_page_size_pt(page.width, page.height);
+        let page_w = (raw_w * 100.0).round() / 100.0;
+        let page_h = (raw_h * 100.0).round() / 100.0;
         let content_bytes = format!("q {page_w:.2} 0 0 {page_h:.2} 0 0 cm /Im0 Do Q").into_bytes();
         let content_id = doc.add_object(Object::Stream(Stream::new(
             Dictionary::new(),
@@ -235,7 +240,7 @@ pub fn build_pdf_bytes(
     let mut pages_dict = Dictionary::new();
     pages_dict.set("Type", Object::Name(b"Pages".to_vec()));
     pages_dict.set("Kids", Object::Array(page_refs));
-    pages_dict.set("Count", Object::Integer(pages.len() as i64));
+    pages_dict.set("Count", Object::Integer(page_count as i64));
     doc.objects.insert(pages_id, Object::Dictionary(pages_dict));
 
     let mut catalog = Dictionary::new();
@@ -246,12 +251,24 @@ pub fn build_pdf_bytes(
 
     doc.compress();
 
-    let mut out_bytes = Vec::new();
-    doc.save_to(&mut out_bytes).map_err(|e| {
+    doc.save_to(writer).map_err(|e| {
+        let prefix = tr(lang, "Не удалось сохранить PDF", "Failed to save PDF");
+        format!("{prefix}: {e}")
+    })?;
+    writer.flush().map_err(|e| {
         let prefix = tr(lang, "Не удалось сохранить PDF", "Failed to save PDF");
         format!("{prefix}: {e}")
     })?;
 
+    Ok(())
+}
+
+pub fn build_pdf_bytes(
+    pages: Vec<PreparedPage>,
+    lang: ResolvedLanguage,
+) -> Result<Vec<u8>, String> {
+    let mut out_bytes = Vec::new();
+    write_pdf(pages, &mut out_bytes, lang)?;
     Ok(out_bytes)
 }
 
@@ -354,9 +371,18 @@ mod tests {
             },
         ];
 
-        let pdf_bytes = build_pdf_bytes(&pages, ResolvedLanguage::En).unwrap();
+        let pdf_bytes = build_pdf_bytes(pages, ResolvedLanguage::En).unwrap();
         let doc = Document::load_mem(&pdf_bytes).unwrap();
         assert_eq!(doc.get_pages().len(), 2);
+
+        let first_page_id = *doc.get_pages().values().next().unwrap();
+        let first_dict = doc.get_object(first_page_id).unwrap().as_dict().unwrap();
+        let media_box = first_dict.get(b"MediaBox").unwrap().as_array().unwrap();
+        assert!((media_box[2].as_float().unwrap() - 595.28).abs() < 1e-3);
+        assert!((media_box[3].as_float().unwrap() - 793.71).abs() < 1e-3);
+        let first_content_bytes = doc.get_page_content(first_page_id);
+        let first_content = String::from_utf8_lossy(&first_content_bytes);
+        assert!(first_content.contains("595.28 0 0 793.71"));
 
         let image_streams = doc
             .objects

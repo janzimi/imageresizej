@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::error::Error;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -738,6 +738,200 @@ fn save_bytes_atomic(bytes: &[u8], target_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+const IJG_STD_LUMA_QUANT: [u32; 64] = [
+    16, 11, 10, 16, 24, 40, 51, 61,
+    12, 12, 14, 19, 26, 58, 60, 55,
+    14, 13, 16, 24, 40, 57, 69, 56,
+    14, 17, 22, 29, 51, 87, 80, 62,
+    18, 22, 37, 56, 68, 109, 103, 77,
+    24, 35, 55, 64, 81, 104, 113, 92,
+    49, 64, 78, 87, 103, 121, 120, 101,
+    72, 92, 95, 98, 112, 100, 103, 99,
+];
+
+fn ijg_luma_table_sum(quality: u8) -> u32 {
+    let q = quality.clamp(1, 100) as u32;
+    let scale = if q < 50 { 5000 / q } else { 200 - 2 * q };
+    IJG_STD_LUMA_QUANT
+        .iter()
+        .map(|&v| ((v * scale + 50) / 100).clamp(1, 255))
+        .sum()
+}
+
+fn quality_from_luma_sum(sum: u32) -> u8 {
+    let mut best_q = 1u8;
+    let mut best_diff = u32::MAX;
+    for q in 1u8..=100 {
+        let diff = ijg_luma_table_sum(q).abs_diff(sum);
+        if diff < best_diff {
+            best_diff = diff;
+            best_q = q;
+        }
+    }
+    best_q
+}
+
+fn read_exact_byte<R: Read>(reader: &mut R) -> Option<u8> {
+    let mut b = [0u8; 1];
+    reader.read_exact(&mut b).ok()?;
+    Some(b[0])
+}
+
+fn parse_jpeg_dqt_quality<R: Read>(reader: &mut R) -> Option<u8> {
+    let mut soi = [0u8; 2];
+    reader.read_exact(&mut soi).ok()?;
+    if soi != [0xFF, 0xD8] {
+        return None;
+    }
+
+    for _ in 0..1024 {
+        let mut marker = read_exact_byte(reader)?;
+        if marker != 0xFF {
+            return None;
+        }
+        while marker == 0xFF {
+            marker = read_exact_byte(reader)?;
+        }
+
+        if marker == 0xD9 || marker == 0xDA {
+            return None;
+        }
+        if marker == 0x00 || marker == 0x01 || (0xD0..=0xD8).contains(&marker) {
+            continue;
+        }
+
+        let mut len_bytes = [0u8; 2];
+        reader.read_exact(&mut len_bytes).ok()?;
+        let seg_len = u16::from_be_bytes(len_bytes) as usize;
+        if seg_len < 2 {
+            return None;
+        }
+        let payload_len = seg_len - 2;
+
+        if marker == 0xDB {
+            if payload_len > 4096 {
+                return None;
+            }
+            let mut payload = vec![0u8; payload_len];
+            reader.read_exact(&mut payload).ok()?;
+            let mut offset = 0;
+            while offset < payload.len() {
+                let pq_tq = payload[offset];
+                offset += 1;
+                let precision = pq_tq >> 4;
+                let table_id = pq_tq & 0x0F;
+                let table_bytes = match precision {
+                    0 => 64,
+                    1 => 128,
+                    _ => return None,
+                };
+                if offset + table_bytes > payload.len() {
+                    return None;
+                }
+                if table_id == 0 {
+                    let sum: u32 = if precision == 0 {
+                        payload[offset..offset + 64]
+                            .iter()
+                            .map(|&v| v as u32)
+                            .sum()
+                    } else {
+                        payload[offset..offset + 128]
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
+                            .map(|pair| u16::from_be_bytes(*pair) as u32)
+                            .sum()
+                    };
+                    return Some(quality_from_luma_sum(sum));
+                }
+                offset += table_bytes;
+            }
+        } else {
+            let skipped =
+                io::copy(&mut reader.by_ref().take(payload_len as u64), &mut io::sink()).ok()?;
+            if skipped < payload_len as u64 {
+                return None;
+            }
+        }
+    }
+
+    None
+}
+
+fn estimate_jpeg_quality(file_path: &Path) -> Option<u8> {
+    let file = File::open(to_fs_path(file_path)).ok()?;
+    let mut reader = BufReader::new(file);
+    parse_jpeg_dqt_quality(&mut reader)
+}
+
+fn encode_jpeg_rgb_to_vec(img: &RgbImage, quality: u8) -> Result<Vec<u8>, Box<dyn Error>> {
+    let mut buf = Vec::new();
+    encode_jpeg_rgb(img, &mut buf, quality)?;
+    Ok(buf)
+}
+
+fn fit_downscaled_jpeg(
+    img: &RgbImage,
+    initial_bytes: Vec<u8>,
+    target_quality: u8,
+    original_bytes: u64,
+    estimated_orig_quality: Option<u8>,
+) -> Result<Vec<u8>, Box<dyn Error>> {
+    let limit = usize::try_from(original_bytes).unwrap_or(usize::MAX);
+    if limit == 0 || initial_bytes.len() < limit {
+        return Ok(initial_bytes);
+    }
+
+    let upper = target_quality.clamp(1, 100).saturating_sub(1);
+    if upper == 0 {
+        return Ok(initial_bytes);
+    }
+
+    let floor_q = estimated_orig_quality
+        .map_or(35, |q| q.clamp(20, 45))
+        .min(upper);
+
+    let mut best_fitting: Option<Vec<u8>> = None;
+    let mut smallest = initial_bytes;
+    let mut low = floor_q;
+    let mut high = upper;
+
+    if let Some(orig_q) = estimated_orig_quality
+        && orig_q >= floor_q
+        && orig_q <= upper
+    {
+        let probe = encode_jpeg_rgb_to_vec(img, orig_q)?;
+        if probe.len() < limit {
+            best_fitting = Some(probe);
+            low = orig_q.saturating_add(1);
+        } else {
+            if probe.len() < smallest.len() {
+                smallest = probe;
+            }
+            high = orig_q.saturating_sub(1);
+        }
+    }
+
+    while low <= high {
+        let mid = low.midpoint(high);
+        let candidate = encode_jpeg_rgb_to_vec(img, mid)?;
+        if candidate.len() < limit {
+            best_fitting = Some(candidate);
+            low = mid.saturating_add(1);
+        } else {
+            if candidate.len() < smallest.len() {
+                smallest = candidate;
+            }
+            if mid == 0 {
+                break;
+            }
+            high = mid - 1;
+        }
+    }
+
+    Ok(best_fitting.unwrap_or(smallest))
+}
+
 enum BatchFileOutcome {
     Processed {
         original_bytes: u64,
@@ -760,7 +954,8 @@ fn process_single(
     let original_bytes = fs::metadata(&fs_path)?.len();
 
     let img = open_any_image(file_path, lang)?;
-    if img.width() == 0 || img.height() == 0 {
+    let (orig_w, orig_h) = (img.width(), img.height());
+    if orig_w == 0 || orig_h == 0 {
         return Err(tr(lang, "Изображение имеет нулевой размер", "Image has zero dimensions").into());
     }
 
@@ -770,20 +965,41 @@ fn process_single(
         config.resize_mode,
         config.no_upscale,
     );
-    let parent = file_path.parent().unwrap_or_else(|| Path::new(""));
-    let (tmp_path, output_bytes) = encode_to_temp_file(&resized, parent, config, lang)?;
+    let (new_w, new_h) = (resized.width(), resized.height());
+    let was_resized = new_w != orig_w || new_h != orig_h;
+    let was_downscaled = new_w < orig_w || new_h < orig_h;
 
-    let keep_if_not_smaller = config.format == OutputFormat::Jpg
+    let is_jpg_to_jpg_compress = config.format == OutputFormat::Jpg
         && config.quality.clamp(1, 100) < 100
         && is_jpeg_path(file_path);
 
-    if keep_if_not_smaller && original_bytes > 0 && output_bytes >= original_bytes {
-        let _ = fs::remove_file(to_fs_path(&tmp_path));
-        return Ok(BatchFileOutcome::Skipped);
-    }
+    let (new_path, output_bytes) = if is_jpg_to_jpg_compress {
+        let rgb = flatten_to_rgb_white(&resized);
+        let quality = config.quality.clamp(1, 100);
+        let initial = encode_jpeg_rgb_to_vec(&rgb, quality)?;
 
-    let new_path = reserve_output_path(file_path, config, reserved);
-    commit_temp_file(&tmp_path, &new_path)?;
+        let final_bytes = if !was_resized {
+            if original_bytes > 0 && (initial.len() as u64) >= original_bytes {
+                return Ok(BatchFileOutcome::Skipped);
+            }
+            initial
+        } else if was_downscaled && original_bytes > 0 && (initial.len() as u64) >= original_bytes {
+            let est_q = estimate_jpeg_quality(file_path);
+            fit_downscaled_jpeg(&rgb, initial, quality, original_bytes, est_q)?
+        } else {
+            initial
+        };
+
+        let target_path = reserve_output_path(file_path, config, reserved);
+        save_bytes_atomic(&final_bytes, &target_path)?;
+        (target_path, final_bytes.len() as u64)
+    } else {
+        let parent = file_path.parent().unwrap_or_else(|| Path::new(""));
+        let (tmp_path, out_bytes) = encode_to_temp_file(&resized, parent, config, lang)?;
+        let target_path = reserve_output_path(file_path, config, reserved);
+        commit_temp_file(&tmp_path, &target_path)?;
+        (target_path, out_bytes)
+    };
 
     let mut warning = None;
     if config.delete_originals
@@ -1229,6 +1445,47 @@ fn merged_pdf_stem(first_path: &Path, count: usize) -> String {
         .unwrap_or_else(|| "document".to_string())
 }
 
+fn save_pdf_atomic(
+    pages: Vec<pdf_merge::PreparedPage>,
+    target_path: &Path,
+    lang: ResolvedLanguage,
+) -> Result<u64, String> {
+    let parent = target_path.parent().unwrap_or_else(|| Path::new(""));
+    let seq = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".imageresizej_tmp_{}_{}", std::process::id(), seq));
+    let fs_tmp = to_fs_path(&tmp_path);
+
+    let write_res = (|| -> Result<(), String> {
+        let file = File::create(&fs_tmp).map_err(|e| {
+            let prefix = tr(lang, "Не удалось сохранить PDF", "Failed to save PDF");
+            format!("{prefix}: {e}")
+        })?;
+        let mut writer = BufWriter::new(file);
+        pdf_merge::write_pdf(pages, &mut writer, lang)
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&fs_tmp);
+        return Err(err);
+    }
+
+    let out_bytes = match fs::metadata(&fs_tmp) {
+        Ok(meta) => meta.len(),
+        Err(err) => {
+            let _ = fs::remove_file(&fs_tmp);
+            let prefix = tr(lang, "Не удалось сохранить PDF", "Failed to save PDF");
+            return Err(format!("{prefix}: {err}"));
+        }
+    };
+
+    commit_temp_file(&tmp_path, target_path).map_err(|e| {
+        let prefix = tr(lang, "Не удалось сохранить PDF", "Failed to save PDF");
+        format!("{prefix}: {e}")
+    })?;
+
+    Ok(out_bytes)
+}
+
 pub fn images_to_pdf_batch(paths: &[PathBuf], config: &AppConfig) -> BatchSummary {
     let start = Instant::now();
     let lang = config.resolved_language();
@@ -1297,23 +1554,16 @@ pub fn images_to_pdf_batch(paths: &[PathBuf], config: &AppConfig) -> BatchSummar
         };
     };
 
+    let page_count = pages.len();
     let parent = anchor_path.parent().unwrap_or_else(|| Path::new(""));
-    let stem = merged_pdf_stem(anchor_path, pages.len());
+    let stem = merged_pdf_stem(anchor_path, page_count);
     let reserved = Mutex::new(HashSet::new());
     let target_path = reserve_named_output_path(parent, &stem, "pdf", &reserved);
 
-    let save_res = pdf_merge::build_pdf_bytes(&pages, lang).and_then(|pdf_bytes| {
-        save_bytes_atomic(&pdf_bytes, &target_path).map_err(|e| {
-            let prefix = tr(lang, "Не удалось сохранить PDF", "Failed to save PDF");
-            format!("{prefix}: {e}")
-        })?;
-        Ok(pdf_bytes.len() as u64)
-    });
-
-    match save_res {
+    match save_pdf_atomic(pages, &target_path, lang) {
         Ok(bytes_after) => BatchSummary {
             total: unique_paths.len(),
-            succeeded: pages.len(),
+            succeeded: page_count,
             skipped: 0,
             failed: errors.len(),
             warnings: 0,
@@ -1723,6 +1973,84 @@ mod tests {
         assert!(summary_full.bytes_after > summary_full.bytes_before);
         assert!(dir.path().join("small (1).jpg").is_file());
         assert!(dir.path().join("small_alt.jpg").is_file());
+    }
+
+    #[test]
+    fn resize_rgba_fast_avoids_dark_fringe_on_transparent_edges() {
+        let mut rgba = RgbaImage::new(64, 32);
+        for (x, _, px) in rgba.enumerate_pixels_mut() {
+            *px = if x < 32 {
+                Rgba([0, 0, 0, 0])
+            } else {
+                Rgba([255, 0, 0, 255])
+            };
+        }
+
+        let resized = resize_rgba_fast(&rgba, 31, 16);
+        let mut saw_partial = false;
+        for px in resized.pixels() {
+            if px[3] > 20 && px[3] < 235 {
+                saw_partial = true;
+                assert!(px[0] >= 240, "expected bright red edge, got {:?}", px.0);
+                assert!(px[1] <= 10 && px[2] <= 10);
+            }
+        }
+        assert!(saw_partial);
+    }
+
+    #[test]
+    fn parse_jpeg_dqt_quality_estimates_encoded_quality() {
+        let img = RgbImage::from_pixel(64, 64, Rgb([120, 80, 200]));
+        for target_q in [30u8, 75, 92] {
+            let buf = encode_jpeg_rgb_to_vec(&img, target_q).unwrap();
+            let estimated = parse_jpeg_dqt_quality(&mut buf.as_slice()).unwrap();
+            assert!(
+                estimated.abs_diff(target_q) <= 2,
+                "target={target_q}, estimated={estimated}"
+            );
+        }
+        assert_eq!(parse_jpeg_dqt_quality(&mut b"not jpeg".as_slice()), None);
+    }
+
+    #[test]
+    fn jpg_to_jpg_downscale_adapts_quality_and_upscale_does_not_skip() {
+        let dir = TempWorkDir::new("jpg_adaptive");
+        let src = dir.path().join("heavy.jpg");
+        write_noisy_jpeg(&src, 600, 600, 25);
+        let orig_len = fs::metadata(&src).unwrap().len();
+
+        let downscale_cfg = AppConfig {
+            format: OutputFormat::Jpg,
+            target_width: 450,
+            no_upscale: true,
+            quality: 95,
+            delete_originals: true,
+            ..AppConfig::default()
+        };
+        let summary = process_batch(std::slice::from_ref(&src), &downscale_cfg);
+        assert_eq!(summary.succeeded, 1);
+        assert_eq!(summary.skipped, 0);
+        assert_eq!(summary.failed, 0);
+        assert_eq!(summary.bytes_before, orig_len);
+        assert!(summary.bytes_after < orig_len);
+        let out_img = image::open(&src).unwrap();
+        assert_eq!((out_img.width(), out_img.height()), (450, 450));
+
+        let small = dir.path().join("small.jpg");
+        write_noisy_jpeg(&small, 120, 120, 30);
+        let upscale_cfg = AppConfig {
+            format: OutputFormat::Jpg,
+            target_width: 240,
+            no_upscale: false,
+            quality: 90,
+            delete_originals: true,
+            ..AppConfig::default()
+        };
+        let up_summary = process_batch(std::slice::from_ref(&small), &upscale_cfg);
+        assert_eq!(up_summary.succeeded, 1);
+        assert_eq!(up_summary.skipped, 0);
+        let up_img = image::open(&small).unwrap();
+        assert_eq!((up_img.width(), up_img.height()), (240, 240));
     }
 
     #[test]

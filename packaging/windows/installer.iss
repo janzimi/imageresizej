@@ -1,5 +1,5 @@
 ﻿#define AppName "ImageResizerJ"
-#define AppVersion "0.4.0"
+#define AppVersion "0.5.0"
 #ifndef StageDir
   #define StageDir "C:\RustTarget\stage"
 #endif

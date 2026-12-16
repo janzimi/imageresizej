@@ -5,6 +5,8 @@ use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use resizer_core::{AppConfig, ResolvedLanguage, ToastPayload, detect_system_language};
@@ -18,6 +20,12 @@ use wry::{WebContext, WebView, WebViewBuilder};
 const SETTINGS_HTML: &str = include_str!("../assets/settings.html");
 const TOAST_HTML: &str = include_str!("../assets/toast.html");
 const APP_ICON_BYTES: &[u8] = include_bytes!("../../../assets/icon.ico");
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+const GITHUB_REPO_URL: &str = "https://github.com/janzimi/imageresizej";
+const GITVERSE_REPO_URL: &str = "https://gitverse.ru/1oblivka/imageresizej";
+const GITHUB_LATEST_RELEASE_URL: &str = "https://github.com/janzimi/imageresizej/releases/latest";
+const GITHUB_LATEST_API_URL: &str =
+    "https://api.github.com/repos/janzimi/imageresizej/releases/latest";
 
 // Порядок полей критичен для drop: WebView -> Window -> WebContext
 struct ManagedWebView {
@@ -31,6 +39,9 @@ struct SettingsState {
     config: AppConfig,
     config_path: String,
     system_language: ResolvedLanguage,
+    app_version: &'static str,
+    github_url: &'static str,
+    gitverse_url: &'static str,
 }
 
 #[derive(Debug, Deserialize)]
@@ -52,6 +63,18 @@ enum IpcMessage {
     OpenLog {
         path: String,
     },
+    OpenUrl {
+        url: String,
+    },
+    CheckUpdate,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum UpdateResultPayload {
+    UpToDate,
+    Available { latest: String, url: String },
+    Error,
 }
 
 enum UserEvent {
@@ -62,6 +85,9 @@ enum UserEvent {
     Minimize,
     Close,
     OpenLog(String),
+    OpenUrl(String),
+    CheckUpdate,
+    UpdateResult(UpdateResultPayload),
 }
 
 fn load_window_icon() -> Option<Icon> {
@@ -90,6 +116,193 @@ fn open_file_in_os(path: &str) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
+}
+
+fn is_allowed_external_url(url: &str) -> bool {
+    if url.is_empty()
+        || url.len() > 512
+        || url
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>'))
+    {
+        return false;
+    }
+    for base in [GITHUB_REPO_URL, GITVERSE_REPO_URL] {
+        if url == base {
+            return true;
+        }
+        if let Some(rest) = url.strip_prefix(base)
+            && rest.starts_with('/')
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn open_url_in_os(url: &str) {
+    if !is_allowed_external_url(url) {
+        return;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        const SW_SHOWNORMAL: i32 = 1;
+
+        #[link(name = "shell32")]
+        unsafe extern "system" {
+            fn ShellExecuteW(
+                hwnd: isize,
+                operation: *const u16,
+                file: *const u16,
+                parameters: *const u16,
+                directory: *const u16,
+                show_cmd: i32,
+            ) -> isize;
+        }
+
+        let op: Vec<u16> = "open\0".encode_utf16().collect();
+        let target: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            ShellExecuteW(
+                0,
+                op.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    let _ = Command::new("xdg-open")
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+fn parse_semver(raw: &str) -> Option<(u32, u32, u32)> {
+    let trimmed = raw.trim();
+    let body = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    if body.contains('-') {
+        return None;
+    }
+    let clean = body.split('+').next().unwrap_or(body);
+    let mut parts = clean.split('.');
+    let major = parts.next()?.parse::<u32>().ok()?;
+    let minor = parts.next()?.parse::<u32>().ok()?;
+    let patch = parts.next()?.parse::<u32>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+fn extract_tag_from_release_url(location: &str) -> Option<String> {
+    let marker = "/releases/tag/";
+    let idx = location.find(marker)?;
+    let tail = &location[idx + marker.len()..];
+    let tag = tail.split(['/', '?', '#']).next()?.trim();
+    if tag.is_empty() {
+        None
+    } else {
+        Some(tag.to_string())
+    }
+}
+
+#[derive(Deserialize)]
+struct GithubLatestRelease {
+    tag_name: String,
+    #[serde(default)]
+    html_url: String,
+}
+
+fn fetch_latest_tag_via_redirect(ua: &str) -> Option<(String, String)> {
+    let cfg = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(6)))
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .build();
+    let agent = ureq::Agent::new_with_config(cfg);
+    let resp = agent
+        .get(GITHUB_LATEST_RELEASE_URL)
+        .header("User-Agent", ua)
+        .call()
+        .ok()?;
+    let status = resp.status().as_u16();
+    if !(300..400).contains(&status) {
+        return None;
+    }
+    let location = resp.headers().get("location")?.to_str().ok()?;
+    let tag = extract_tag_from_release_url(location)?;
+    let url = if is_allowed_external_url(location) {
+        location.to_string()
+    } else {
+        format!("{GITHUB_REPO_URL}/releases/tag/{tag}")
+    };
+    Some((tag, url))
+}
+
+fn fetch_latest_tag_via_api(ua: &str) -> Option<(String, String)> {
+    let cfg = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(6)))
+        .build();
+    let agent = ureq::Agent::new_with_config(cfg);
+    let resp = agent
+        .get(GITHUB_LATEST_API_URL)
+        .header("User-Agent", ua)
+        .header("Accept", "application/vnd.github+json")
+        .call()
+        .ok()?;
+    let body = resp
+        .into_body()
+        .with_config()
+        .limit(64 * 1024)
+        .read_to_string()
+        .ok()?;
+    let parsed: GithubLatestRelease = serde_json::from_str(&body).ok()?;
+    let url = if is_allowed_external_url(&parsed.html_url) {
+        parsed.html_url
+    } else {
+        format!("{GITHUB_REPO_URL}/releases/tag/{}", parsed.tag_name.trim())
+    };
+    Some((parsed.tag_name, url))
+}
+
+fn check_latest_release(current_version: &str) -> UpdateResultPayload {
+    let Some(current) = parse_semver(current_version) else {
+        return UpdateResultPayload::Error;
+    };
+    let ua = format!("ImageResizerJ/{current_version}");
+    let fetched =
+        fetch_latest_tag_via_redirect(&ua).or_else(|| fetch_latest_tag_via_api(&ua));
+    let Some((tag, url)) = fetched else {
+        return UpdateResultPayload::Error;
+    };
+    let Some(latest) = parse_semver(&tag) else {
+        return UpdateResultPayload::Error;
+    };
+
+    if latest > current {
+        let latest_str = format!("{}.{}.{}", latest.0, latest.1, latest.2);
+        let safe_url = if is_allowed_external_url(&url) {
+            url
+        } else {
+            format!("{GITHUB_REPO_URL}/releases")
+        };
+        UpdateResultPayload::Available {
+            latest: latest_str,
+            url: safe_url,
+        }
+    } else {
+        UpdateResultPayload::UpToDate
+    }
 }
 
 fn log_ui_error(msg: &str) {
@@ -345,10 +558,16 @@ fn refresh_after_restore(managed: &ManagedWebView, win_w: f64, win_h: f64) {
 
 fn run_settings() {
     let config = AppConfig::load_or_create();
+    #[cfg(target_os = "linux")]
+    let last_enable_images_to_pdf = Arc::new(AtomicBool::new(config.enable_images_to_pdf));
+
     let state = SettingsState {
         config,
         config_path: AppConfig::config_path().display().to_string(),
         system_language: detect_system_language(),
+        app_version: APP_VERSION,
+        github_url: GITHUB_REPO_URL,
+        gitverse_url: GITVERSE_REPO_URL,
     };
     let raw_json = match serde_json::to_string(&state) {
         Ok(json) => json,
@@ -411,7 +630,13 @@ fn run_settings() {
                             log_ui_error(&format!("Config save error: {e}"));
                         } else {
                             #[cfg(target_os = "linux")]
-                            sync_linux_image_servicemenu(config.enable_images_to_pdf);
+                            {
+                                let prev = last_enable_images_to_pdf
+                                    .swap(config.enable_images_to_pdf, Ordering::AcqRel);
+                                if prev != config.enable_images_to_pdf {
+                                    sync_linux_image_servicemenu(config.enable_images_to_pdf);
+                                }
+                            }
                         }
                     }
                     IpcMessage::Drag => {
@@ -422,6 +647,12 @@ fn run_settings() {
                     }
                     IpcMessage::Close => {
                         let _ = ipc_proxy.send_event(UserEvent::Close);
+                    }
+                    IpcMessage::OpenUrl { url } => {
+                        let _ = ipc_proxy.send_event(UserEvent::OpenUrl(url));
+                    }
+                    IpcMessage::CheckUpdate => {
+                        let _ = ipc_proxy.send_event(UserEvent::CheckUpdate);
                     }
                     _ => {}
                 }
@@ -438,11 +669,13 @@ fn run_settings() {
         _web_context: web_context,
     });
 
+    let fallback_proxy = proxy.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(4000));
-        let _ = proxy.send_event(UserEvent::FallbackReady(600.0));
+        let _ = fallback_proxy.send_event(UserEvent::FallbackReady(600.0));
     });
 
+    let update_in_flight = Arc::new(AtomicBool::new(false));
     let mut is_shown = false;
     let mut was_minimized = false;
     let mut current_win_h = 600.0_f64;
@@ -490,6 +723,29 @@ fn run_settings() {
             Event::UserEvent(UserEvent::Minimize) => {
                 was_minimized = true;
                 m.window.set_minimized(true);
+            }
+            Event::UserEvent(UserEvent::OpenUrl(url)) => {
+                open_url_in_os(&url);
+            }
+            Event::UserEvent(UserEvent::CheckUpdate) => {
+                if !update_in_flight.swap(true, Ordering::AcqRel) {
+                    let update_proxy = proxy.clone();
+                    let flag = Arc::clone(&update_in_flight);
+                    std::thread::spawn(move || {
+                        let res = check_latest_release(APP_VERSION);
+                        flag.store(false, Ordering::Release);
+                        let _ = update_proxy.send_event(UserEvent::UpdateResult(res));
+                    });
+                }
+            }
+            Event::UserEvent(UserEvent::UpdateResult(payload)) => {
+                if let Ok(json) = serde_json::to_string(&payload) {
+                    let script = format!(
+                        "window.__onUpdateResult && window.__onUpdateResult({});",
+                        escape_inline_json(&json)
+                    );
+                    let _ = m.webview.evaluate_script(&script);
+                }
             }
             Event::WindowEvent {
                 event: WindowEvent::Resized(size),
@@ -763,5 +1019,65 @@ mod tests {
         assert!(disabled.contains("Actions=resize;\n"));
         assert!(disabled.contains("Exec=\"/home/my user/bin/resizer-worker\" %F\n"));
         assert!(!disabled.contains("images_to_pdf"));
+    }
+
+    #[test]
+    fn parse_semver_handles_valid_and_invalid_tags() {
+        assert_eq!(parse_semver("0.5.0"), Some((0, 5, 0)));
+        assert_eq!(parse_semver("v1.2.10"), Some((1, 2, 10)));
+        assert_eq!(parse_semver(" V0.4.0 "), Some((0, 4, 0)));
+        assert_eq!(parse_semver("v0.6.0-rc.1"), None);
+        assert_eq!(parse_semver("0.5"), None);
+        assert_eq!(parse_semver("latest"), None);
+        assert!(parse_semver("v0.5.1") > parse_semver("0.5.0"));
+    }
+
+    #[test]
+    fn extract_tag_from_release_url_parses_redirect_location() {
+        assert_eq!(
+            extract_tag_from_release_url(
+                "https://github.com/janzimi/imageresizej/releases/tag/v0.5.0"
+            ),
+            Some("v0.5.0".to_string())
+        );
+        assert_eq!(
+            extract_tag_from_release_url(
+                "https://github.com/janzimi/imageresizej/releases/tag/v0.6.0?tab=readme"
+            ),
+            Some("v0.6.0".to_string())
+        );
+        assert_eq!(
+            extract_tag_from_release_url("https://github.com/janzimi/imageresizej/releases"),
+            None
+        );
+    }
+
+    #[test]
+    fn allowed_external_url_enforces_strict_whitelist() {
+        assert!(is_allowed_external_url(GITHUB_REPO_URL));
+        assert!(is_allowed_external_url(GITVERSE_REPO_URL));
+        assert!(is_allowed_external_url(
+            "https://github.com/janzimi/imageresizej/releases/tag/v0.5.0"
+        ));
+        assert!(!is_allowed_external_url(
+            "https://github.com/janzimi/imageresizej.evil.com"
+        ));
+        assert!(!is_allowed_external_url("file:///C:/Windows/notepad.exe"));
+        assert!(!is_allowed_external_url("javascript:alert(1)"));
+        assert!(!is_allowed_external_url(
+            "https://github.com/janzimi/imageresizej/releases/tag/v0.5.0 & calc"
+        ));
+    }
+
+    #[test]
+    fn ipc_message_parses_open_url_and_check_update() {
+        let url_msg: IpcMessage = serde_json::from_str(
+            r#"{"type":"open_url","url":"https://github.com/janzimi/imageresizej"}"#,
+        )
+        .unwrap();
+        assert!(matches!(url_msg, IpcMessage::OpenUrl { url } if url == GITHUB_REPO_URL));
+
+        let upd_msg: IpcMessage = serde_json::from_str(r#"{"type":"check_update"}"#).unwrap();
+        assert!(matches!(upd_msg, IpcMessage::CheckUpdate));
     }
 }

@@ -54,8 +54,8 @@ Depends: libc6, libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0, libheif1, libhe
 Homepage: https://github.com/janzimi/imageresizej
 Description: Fast batch image and PDF resizer and compressor
  ImageResizerJ is a fast desktop utility for batch resizing and converting
- images (JPG, PNG, WebP, AVIF, HEIC), exporting PDF pages, and compressing PDF
- documents with KDE Dolphin context menu integration.
+ images (JPG, PNG, WebP, AVIF, HEIC), exporting PDF pages, compressing PDF
+ documents, and merging images into PDF with KDE Dolphin context menu integration.
 EOF
 
 for hook in postinst postrm; do

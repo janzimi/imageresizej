@@ -661,8 +661,8 @@ fn check_decode_array(
     let mut all_standard = true;
     let mut all_inverted = true;
     for pair in arr.as_chunks::<2>().0 {
-        let dmin = object_as_f64(&pair[0])?;
-        let dmax = object_as_f64(&pair[1])?;
+        let dmin = resolve_obj(doc, &pair[0]).and_then(object_as_f64)?;
+        let dmax = resolve_obj(doc, &pair[1]).and_then(object_as_f64)?;
         if (dmin - 0.0).abs() > 1e-4 || (dmax - 1.0).abs() > 1e-4 {
             all_standard = false;
         }
@@ -793,6 +793,9 @@ fn decode_flate_pixels(
 
     let p = parms?;
     if p.bpc != 8 {
+        return None;
+    }
+    if predictor == 2 && p.columns.is_none() && width > 1 {
         return None;
     }
 
@@ -1587,6 +1590,15 @@ pub(crate) mod tests {
         let encoded = [10u8, 20, 30, 5, 5, 10];
         let decoded = unfilter_tiff_8(&encoded, 1, 6, 3).unwrap();
         assert_eq!(decoded, orig);
+
+        let compressed = flate_compress(&encoded);
+        let missing_cols = FlateParms {
+            predictor: 2,
+            colors: Some(3),
+            bpc: 8,
+            columns: None,
+        };
+        assert!(decode_flate_pixels(&compressed, Some(missing_cols), 2, 1, 3, 8).is_none());
     }
 
     #[test]

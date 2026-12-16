@@ -25,6 +25,7 @@
   --danger: #ff3b30;
   --fill: rgba(120, 120, 128, 0.16);
   --control: rgba(120, 120, 128, 0.12);
+  --backdrop: rgba(0, 0, 0, 0.28);
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 14px rgba(0, 0, 0, 0.04);
   --win-shadow: 0 12px 32px rgba(0, 0, 0, 0.18), 0 2px 6px rgba(0, 0, 0, 0.08);
   --toast-bg: rgba(29, 29, 31, 0.88);
@@ -55,6 +56,7 @@
   --danger: #ff453a;
   --fill: rgba(120, 120, 128, 0.24);
   --control: rgba(120, 120, 128, 0.24);
+  --backdrop: rgba(0, 0, 0, 0.56);
   --shadow: none;
   --win-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
   --toast-bg: rgba(44, 44, 46, 0.94);
@@ -82,6 +84,7 @@
     --danger: #ff453a;
     --fill: rgba(120, 120, 128, 0.24);
     --control: rgba(120, 120, 128, 0.24);
+    --backdrop: rgba(0, 0, 0, 0.56);
     --shadow: none;
     --win-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
     --toast-bg: rgba(44, 44, 46, 0.94);
@@ -399,6 +402,177 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.14); }
   width: 13px; height: 13px; fill: none; stroke: var(--green);
   stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round;
 }
+
+.about-backdrop {
+  position: absolute;
+  inset: 38px 0 0 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: var(--backdrop);
+  backdrop-filter: blur(3px);
+}
+.about-backdrop[hidden] { display: none; }
+
+.about-dialog {
+  width: 100%;
+  max-width: 340px;
+  padding: 16px;
+  border-radius: 16px;
+  background: var(--card);
+  border: 1px solid var(--win-border);
+  box-shadow: var(--win-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.about-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.about-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.about-icon {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  display: block;
+}
+.about-titles {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.about-name-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.about-name {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.2px;
+  color: var(--text);
+}
+.about-ver {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.about-sub {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+.about-meta {
+  border-radius: 11px;
+  background: var(--bg);
+  border: 1px solid var(--hairline);
+  overflow: hidden;
+}
+.about-meta-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  font-size: 12.5px;
+}
+.about-meta-row:not(:first-child)::before {
+  content: "";
+  position: absolute;
+  top: 0; left: 12px; right: 0;
+  height: 1px;
+  background: var(--hairline);
+}
+.about-meta-label { color: var(--text-3); }
+.about-meta-val { color: var(--text); font-weight: 500; }
+
+.about-links {
+  display: flex;
+  gap: 8px;
+}
+.about-link-btn {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 9px;
+  background: var(--control);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, transform 0.1s ease;
+}
+.about-link-btn:hover { background: var(--fill); }
+.about-link-btn:active { transform: scale(0.97); }
+.about-link-btn svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.72;
+}
+
+.about-update {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 2px;
+}
+.about-update-status {
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.about-update-status[hidden] { display: none; }
+.about-update-status.is-ok { color: var(--green); font-weight: 500; }
+.about-update-status.is-new { color: var(--accent); font-weight: 600; }
+.about-update-status.is-err { color: var(--danger); }
+
+.about-update-btn {
+  width: 100%;
+  height: 36px;
+  border: 1px solid var(--accent-border);
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, opacity 0.15s ease, transform 0.1s ease;
+}
+.about-update-btn:hover { background: var(--accent); color: #ffffff; border-color: var(--accent); }
+.about-update-btn.is-primary { background: var(--accent); color: #ffffff; border-color: var(--accent); }
+.about-update-btn.is-primary:hover { opacity: 0.9; }
+.about-update-btn:active { transform: scale(0.98); }
+.about-update-btn:disabled { opacity: 0.55; cursor: default; transform: none; }
 </style>
 </head>
 <body>
@@ -471,6 +645,13 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.14); }
           </svg>
           <svg class="icon-theme is-hidden" id="icon-moon" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M20.2 14.4A8.2 8.2 0 1 1 9.6 3.8a6.6 6.6 0 0 0 10.6 10.6z" />
+          </svg>
+        </button>
+        <button type="button" class="btn-win btn-tool" id="btn-about" data-i18n-title="about">
+          <svg class="icon-theme" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <line x1="12" y1="16" x2="12" y2="11.5" />
+            <circle cx="12" cy="8.2" r="0.9" fill="currentColor" stroke="none" />
           </svg>
         </button>
         <span class="title-sep" aria-hidden="true"></span>
@@ -701,6 +882,67 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.14); }
       <svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"></polyline></svg>
       <span data-i18n="saved"></span>
     </div>
+
+    <div class="about-backdrop" id="about-backdrop" hidden>
+      <div class="about-dialog" role="dialog" aria-modal="true" aria-labelledby="about-title">
+        <div class="about-head">
+          <div class="about-brand">
+            <svg class="about-icon" viewBox="0 0 100 100" aria-hidden="true">
+              <rect x="19" y="29" width="75" height="59" rx="9" fill="#e65100" />
+              <rect x="6" y="16" width="75" height="59" rx="9" fill="#f57c00" />
+              <circle cx="62.5" cy="33.5" r="6.5" fill="#fff6c2" />
+              <polygon points="16.5,65 35.5,37 54.5,65" fill="#842400" />
+              <polygon points="45.5,65 58,49 70.5,65" fill="#bf3b00" />
+            </svg>
+            <div class="about-titles">
+              <div class="about-name-row">
+                <span class="about-name" id="about-title">ImageResizerJ</span>
+                <span class="about-ver" id="about-version"></span>
+              </div>
+              <span class="about-sub" data-i18n="aboutSubtitle"></span>
+            </div>
+          </div>
+          <button type="button" class="hint-close" id="btn-about-close" data-i18n-title="close">
+            <svg viewBox="0 0 24 24"><line x1="6" y1="6" x2="18" y2="18" /><line x1="18" y1="6" x2="6" y2="18" /></svg>
+          </button>
+        </div>
+
+        <div class="about-meta">
+          <div class="about-meta-row">
+            <span class="about-meta-label" data-i18n="aboutAuthorLabel"></span>
+            <span class="about-meta-val" data-i18n="aboutAuthorValue"></span>
+          </div>
+          <div class="about-meta-row">
+            <span class="about-meta-label" data-i18n="aboutLicenseLabel"></span>
+            <span class="about-meta-val">MIT</span>
+          </div>
+        </div>
+
+        <div class="about-links">
+          <button type="button" class="about-link-btn" id="btn-github">
+            <span>GitHub</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M14 5h5v5" />
+              <path d="M10 14L19 5" />
+              <path d="M19 14v5H5V5h5" />
+            </svg>
+          </button>
+          <button type="button" class="about-link-btn" id="btn-gitverse">
+            <span>GitVerse</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M14 5h5v5" />
+              <path d="M10 14L19 5" />
+              <path d="M19 14v5H5V5h5" />
+            </svg>
+          </button>
+        </div>
+
+        <div class="about-update">
+          <div class="about-update-status" id="about-update-status" hidden></div>
+          <button type="button" class="about-update-btn" id="btn-update-action"></button>
+        </div>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -722,6 +964,17 @@ config.images_to_pdf_use_originals = Boolean(config.images_to_pdf_use_originals)
 const I18N = {
   ru: {
     settings: "Настройки",
+    about: "О программе",
+    aboutSubtitle: "Пакетная обработка фото и PDF",
+    aboutAuthorLabel: "Автор",
+    aboutAuthorValue: "Владимир Писков",
+    aboutLicenseLabel: "Лицензия",
+    checkUpdates: "Проверить обновления",
+    checkingUpdates: "Проверка обновлений...",
+    upToDate: "Установлена последняя версия",
+    updateAvailable: (ver) => `Доступна версия v${ver}`,
+    downloadUpdate: (ver) => `Скачать v${ver}`,
+    updateError: "Не удалось проверить обновления",
     minimize: "Свернуть",
     close: "Закрыть",
     langToEn: "Русский · переключить на English",
@@ -776,6 +1029,17 @@ const I18N = {
   },
   en: {
     settings: "Settings",
+    about: "About",
+    aboutSubtitle: "Fast batch image & PDF utility",
+    aboutAuthorLabel: "Author",
+    aboutAuthorValue: "Vladimir Piskov",
+    aboutLicenseLabel: "License",
+    checkUpdates: "Check for updates",
+    checkingUpdates: "Checking for updates...",
+    upToDate: "You're up to date",
+    updateAvailable: (ver) => `Version v${ver} is available`,
+    downloadUpdate: (ver) => `Download v${ver}`,
+    updateError: "Failed to check for updates",
     minimize: "Minimize",
     close: "Close",
     langToEn: "Russian · switch to English",
@@ -841,6 +1105,14 @@ const flagUs = document.getElementById("flag-us");
 const btnTheme = document.getElementById("btn-theme");
 const iconSun = document.getElementById("icon-sun");
 const iconMoon = document.getElementById("icon-moon");
+const btnAbout = document.getElementById("btn-about");
+const aboutBackdrop = document.getElementById("about-backdrop");
+const aboutVersionEl = document.getElementById("about-version");
+const btnAboutClose = document.getElementById("btn-about-close");
+const btnGithub = document.getElementById("btn-github");
+const btnGitverse = document.getElementById("btn-gitverse");
+const aboutUpdateStatus = document.getElementById("about-update-status");
+const btnUpdateAction = document.getElementById("btn-update-action");
 const hintBanner = document.getElementById("hint-banner");
 const btnHintClose = document.getElementById("btn-hint-close");
 const formatButtons = [...document.querySelectorAll("#format-seg button")];
@@ -878,10 +1150,12 @@ const toastEl = document.getElementById("toast");
 const cfgEl = document.getElementById("config-path");
 cfgEl.textContent = STATE.config_path;
 cfgEl.title = STATE.config_path;
+aboutVersionEl.textContent = STATE.app_version ? `v${STATE.app_version}` : "";
 
 let readySent = false;
 let lastHeight = 0;
 let activePdfTab = "images";
+let updateState = { status: "idle", latest: "", url: "" };
 
 function resolvedLang() {
   const raw = config.language === "auto" ? STATE.system_language : config.language;
@@ -907,6 +1181,69 @@ function syncHeight() {
     window.ipc.postMessage(JSON.stringify({ type: "resize", height: h }));
   }
 }
+
+function openAbout() {
+  renderUpdateState();
+  aboutBackdrop.hidden = false;
+}
+
+function closeAbout() {
+  aboutBackdrop.hidden = true;
+}
+
+function renderUpdateState() {
+  const t = I18N[resolvedLang()];
+  aboutUpdateStatus.className = "about-update-status";
+  btnUpdateAction.classList.remove("is-primary");
+
+  if (updateState.status === "checking") {
+    aboutUpdateStatus.hidden = false;
+    aboutUpdateStatus.textContent = t.checkingUpdates;
+    btnUpdateAction.textContent = t.checkingUpdates;
+    btnUpdateAction.disabled = true;
+  } else if (updateState.status === "up_to_date") {
+    aboutUpdateStatus.hidden = false;
+    aboutUpdateStatus.classList.add("is-ok");
+    aboutUpdateStatus.textContent = t.upToDate;
+    btnUpdateAction.textContent = t.checkUpdates;
+    btnUpdateAction.disabled = false;
+  } else if (updateState.status === "available") {
+    aboutUpdateStatus.hidden = false;
+    aboutUpdateStatus.classList.add("is-new");
+    aboutUpdateStatus.textContent = t.updateAvailable(updateState.latest);
+    btnUpdateAction.textContent = t.downloadUpdate(updateState.latest);
+    btnUpdateAction.classList.add("is-primary");
+    btnUpdateAction.disabled = false;
+  } else if (updateState.status === "error") {
+    aboutUpdateStatus.hidden = false;
+    aboutUpdateStatus.classList.add("is-err");
+    aboutUpdateStatus.textContent = t.updateError;
+    btnUpdateAction.textContent = t.checkUpdates;
+    btnUpdateAction.disabled = false;
+  } else {
+    aboutUpdateStatus.hidden = true;
+    aboutUpdateStatus.textContent = "";
+    btnUpdateAction.textContent = t.checkUpdates;
+    btnUpdateAction.disabled = false;
+  }
+}
+
+window.__onUpdateResult = (res) => {
+  if (!res || typeof res.status !== "string") {
+    updateState = { status: "error", latest: "", url: "" };
+  } else if (res.status === "available") {
+    updateState = {
+      status: "available",
+      latest: String(res.latest || ""),
+      url: String(res.url || "")
+    };
+  } else if (res.status === "up_to_date") {
+    updateState = { status: "up_to_date", latest: "", url: "" };
+  } else {
+    updateState = { status: "error", latest: "", url: "" };
+  }
+  renderUpdateState();
+};
 
 titlebar.addEventListener("mousedown", (e) => {
   if (e.button === 0 && !e.target.closest("button")) {
@@ -935,9 +1272,47 @@ function closeWindow() {
 }
 
 document.getElementById("btn-close").addEventListener("click", closeWindow);
+btnAbout.addEventListener("click", () => {
+  if (aboutBackdrop.hidden) {
+    openAbout();
+  } else {
+    closeAbout();
+  }
+});
+btnAboutClose.addEventListener("click", closeAbout);
+aboutBackdrop.addEventListener("click", (e) => {
+  if (e.target === aboutBackdrop) {
+    closeAbout();
+  }
+});
+btnGithub.addEventListener("click", () => {
+  if (STATE.github_url) {
+    window.ipc.postMessage(JSON.stringify({ type: "open_url", url: STATE.github_url }));
+  }
+});
+btnGitverse.addEventListener("click", () => {
+  if (STATE.gitverse_url) {
+    window.ipc.postMessage(JSON.stringify({ type: "open_url", url: STATE.gitverse_url }));
+  }
+});
+btnUpdateAction.addEventListener("click", () => {
+  if (updateState.status === "available" && updateState.url) {
+    window.ipc.postMessage(JSON.stringify({ type: "open_url", url: updateState.url }));
+    return;
+  }
+  if (updateState.status === "checking") return;
+  updateState = { status: "checking", latest: "", url: "" };
+  renderUpdateState();
+  window.ipc.postMessage(JSON.stringify({ type: "check_update" }));
+});
+
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
-    closeWindow();
+    if (!aboutBackdrop.hidden) {
+      closeAbout();
+    } else {
+      closeWindow();
+    }
   }
 });
 
@@ -969,6 +1344,7 @@ function updatePdfReplaceCaption() {
     config.pdf_compress_dpi,
     config.pdf_compress_quality
   );
+  syncHeight();
 }
 
 function updatePdfQualitySlider() {
@@ -1015,8 +1391,10 @@ function applyTranslations() {
   btnLang.setAttribute("aria-label", btnLang.title);
   btnTheme.title = theme === "light" ? t.themeToDark : t.themeToLight;
   btnTheme.setAttribute("aria-label", btnTheme.title);
+  btnAbout.setAttribute("aria-label", t.about);
   formatHint.textContent = t.hints[config.format] || "";
   updatePdfReplaceCaption();
+  renderUpdateState();
 }
 
 function applyUI() {

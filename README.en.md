@@ -2,9 +2,9 @@
 
 [Русский](README.md) | **English**
 
-A fast native **Rust** desktop utility for batch image resizing and conversion, PDF-to-image export, and PDF compression directly from your file manager context menu.
+A fast native **Rust** desktop utility for batch image resizing and conversion, PDF-to-image export, PDF compression, and merging images into PDF directly from your file manager context menu.
 
-![Version](https://img.shields.io/badge/version-0.4.0-orange)
+![Version](https://img.shields.io/badge/version-0.5.0-orange)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20%7C%20Linux-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -15,18 +15,21 @@ A fast native **Rust** desktop utility for batch image resizing and conversion, 
 * **One-click batch image processing:**
   * **Input:** JPG (`jpg`, `jpeg`, `jpe`, `jfif`), PNG, WebP, HEIC/HEIF (`heic`, `heif`, `hif`), AVIF, BMP, TIFF.
   * **Output:** JPG, PNG, WebP, AVIF.
-  * Proportional width resizing, no-upscale protection, EXIF orientation fix, adjustable quality, and optional original deletion.
+  * SIMD-accelerated resizing (`fast_image_resize`) in **By width** and **By long side** modes, no-upscale protection, EXIF orientation fix, optimized Huffman tables for JPEG, adaptive JPEG quality when downscaling heavily compressed JPGs (unchanged JPGs are skipped if size is not reduced), and optional original deletion.
 * **PDF to images (PDFium):**
-  * Streaming parallel PDF page rendering with 2× supersampling.
+  * Streaming parallel PDF page rendering with 2× supersampling respecting the active resize mode.
   * Automatic subfolder output for multi-page documents (`document/document_001.jpg`) or flat output alongside the PDF.
 * **PDF to PDF compression (pure Rust):**
   * Re-encodes embedded raster images (scans and photos) to target DPI and JPEG quality while preserving selectable text, fonts, vector graphics, and links.
   * Safely skips 1-bit monochrome streams, masked images, and already optimal PDFs (files are left untouched if size cannot be reduced).
   * Saves a copy alongside (`document_144_75.pdf`) or replaces the original file.
+* **Images to PDF merging (pure Rust):**
+  * Combines selected images into a single PDF with natural filename sorting (including Cyrillic and numbers), EXIF auto-rotation, and A4 short-side page scaling with zero white margins.
+  * Supports current size/quality settings or **Build from originals** mode without resizing; source images are never deleted.
 * **Native OS integration:**
-  * **Windows 10 / 11:** Explorer context menu with live labels reflecting your active settings (`Compress to JPG · 1024px · 90%`, `PDF → JPG · 1024px · 90%`, `Compress PDF · 144 DPI · 75%`); cascading **ImageResizerJ** PDF submenu on Windows 11 (Sparse MSIX + COM `IExplorerCommand`) and two top-level entries on Windows 10. WebView2 settings UI and compact toast notifications showing size savings (`10.0 MB → 2.0 MB (-80%)`).
-  * **Linux (KDE Plasma 6 / Dolphin):** top-level service menus — **Compress with ImageResizerJ** for images and two actions for PDFs (**PDF to Images (ImageResizerJ)** and **Compress PDF (ImageResizerJ)**), WebKitGTK 4.1 UI (X11/Wayland), and native D-Bus notifications.
-* **Lightweight footprint:** native binaries with no heavy runtime; instant language (RU / EN) and theme (light / dark) switches right in the titlebar.
+  * **Windows 10 / 11:** Explorer context menu with live labels reflecting your active settings (`Compress to JPG · 1024px · 90%`, `Compress to JPG · ≤1024px · 90%`, `PDF → JPG · 1024px · 90%`, `Compress PDF · 144 DPI · 75%`, `Merge to PDF · 1024px · 90%`); cascading **ImageResizerJ** submenus for images and PDFs on Windows 11 (disabling "Merge to PDF" collapses the image menu into a one-click action), and top-level entries on Windows 10. WebView2 settings UI and compact toast notifications showing bidirectional size delta (`10.0 MB → 2.0 MB (-80%)`) and unchanged file count.
+  * **Linux (KDE Plasma 6 / Dolphin):** top-level service menus — **Compress with ImageResizerJ** and **Merge to PDF (ImageResizerJ)** (toggleable in settings) for images, plus **PDF to Images (ImageResizerJ)** and **Compress PDF (ImageResizerJ)** for PDFs; WebKitGTK 4.1 UI (X11/Wayland) and native D-Bus notifications.
+* **Lightweight footprint:** native binaries with no heavy runtime; instant language (RU / EN), theme (light / dark), and an **About** dialog (`ⓘ`) with update checking right in the titlebar.
 
 ---
 
@@ -36,7 +39,7 @@ Prebuilt installers and packages are available on the [Releases](https://github.
 
 ### Windows 10 / Windows 11 (x64)
 
-1. Download `ImageResizerJ_Setup_0.4.0.exe` from the latest release.
+1. Download `ImageResizerJ_Setup_0.5.0.exe` from the latest release.
 2. Run the installer — it installs the app along with `pdfium.dll`, registers the Explorer context menu, and adds a Start Menu shortcut for settings.
 
 ### ALT Linux (Education 11.2 / Workstation K, x86_64, KDE Plasma 6)
@@ -45,7 +48,7 @@ Download the `.rpm` package and install via `apt-get` (`libheif` and `webkit2gtk
 
 ```bash
 su -
-apt-get install -y /path/to/imageresizej-0.4.0-alt1.x86_64.rpm
+apt-get install -y /path/to/imageresizej-0.5.0-alt1.x86_64.rpm
 ```
 
 ### Debian 13 (Trixie) / Ubuntu 24.04+ (x64, KDE Plasma)
@@ -53,7 +56,7 @@ apt-get install -y /path/to/imageresizej-0.4.0-alt1.x86_64.rpm
 Download the `.deb` package and install via `apt` (`libheif`, HEIC/AVIF plugins, and `webkit2gtk` are installed automatically):
 
 ```bash
-sudo apt install ./imageresizej_0.4.0_amd64.deb
+sudo apt install ./imageresizej_0.5.0_amd64.deb
 ```
 
 ### Generic Linux Tarball (x86_64, KDE Plasma)
@@ -61,8 +64,8 @@ sudo apt install ./imageresizej_0.4.0_amd64.deb
 For distributions with compatible system libraries (`glibc`, `libheif`, `webkit2gtk-4.1`):
 
 ```bash
-tar -xf imageresizej-0.4.0-linux-x86_64.tar.xz
-cd imageresizej-0.4.0-linux-x86_64
+tar -xf imageresizej-0.5.0-linux-x86_64.tar.xz
+cd imageresizej-0.5.0-linux-x86_64
 ./install.sh        # per-user install (~/.local)
 # or sudo ./install.sh for system-wide install (/usr/local)
 ```
@@ -70,7 +73,7 @@ cd imageresizej-0.4.0-linux-x86_64
 To uninstall, run `./uninstall.sh` from the same directory.
 
 **After installing on Linux:**
-* Dolphin shows top-level context actions: **Compress with ImageResizerJ** on images, and **PDF to Images (ImageResizerJ)** / **Compress PDF (ImageResizerJ)** on PDF files.
+* Dolphin shows top-level context actions: **Compress with ImageResizerJ** and **Merge to PDF (ImageResizerJ)** on images, plus **PDF to Images (ImageResizerJ)** and **Compress PDF (ImageResizerJ)** on PDF files.
 * Open settings from the application launcher → **Graphics → ImageResizerJ**.
 
 ---
@@ -83,7 +86,8 @@ A configuration file with the following defaults is created on first launch:
 | --- | --- |
 | Output format | JPG |
 | Image compression quality | 90% |
-| Target width | 1024 px |
+| Resize mode | By width (`width`) |
+| Target size | 1024 px |
 | Don't upscale smaller | Enabled |
 | Delete originals (images) | Enabled |
 | Multi-page PDF into folder | Enabled |
@@ -91,6 +95,8 @@ A configuration file with the following defaults is created on first launch:
 | PDF compression image resolution | 144 DPI |
 | PDF compression image quality | 75% |
 | Replace original PDF on compression | Disabled (`*_144_75.pdf`) |
+| Show "Merge to PDF" in menu | Enabled |
+| Build PDF from originals | Disabled |
 | Completion notifications | Enabled |
 | Interface language | Auto (RU / EN from OS) |
 | Theme | Auto (system) |
@@ -103,10 +109,10 @@ A configuration file with the following defaults is created on first launch:
 
 ## Project Structure
 
-* `crates/resizer-core` — batch image processing (`image`, `libheif-rs`, `webp`), PDF-to-image export (`pdfium-render`), PDF-to-PDF compression (`lopdf` + `rayon`), and configuration.
-* `crates/resizer-worker` — background batch processor (`--from-file`, `--compress-pdf`) and notification dispatcher.
-* `crates/resizer-ui` — frameless settings window and Windows toast notification built with `wry` / `tao`.
-* `crates/resizer-win-shell` — Explorer COM extension (`IExplorerCommand` / `IEnumExplorerCommand`, 3 CLSIDs) for Windows 10/11 context menus.
+* `crates/resizer-core` — batch image processing (`image`, `fast_image_resize`, `jpeg-encoder`, `libheif-rs`, `webp`), PDF-to-image export (`pdfium-render`), PDF-to-PDF compression and images-to-PDF merging (`lopdf` + `rayon`), and configuration.
+* `crates/resizer-worker` — background batch processor (`--from-file`, `--compress-pdf`, `--images-to-pdf`) and notification dispatcher.
+* `crates/resizer-ui` — frameless settings window with About dialog and update checker (`ureq`), plus Windows toast notification (`wry` / `tao`).
+* `crates/resizer-win-shell` — Explorer COM extension (`IExplorerCommand` / `IEnumExplorerCommand`, 5 CLSIDs) for Windows 10/11 context menus.
 * `packaging/windows` — Sparse MSIX manifest, signing/staging script (`build_msix.ps1`), and Inno Setup 6 installer (`installer.iss`).
 * `packaging/linux` — ALT Linux `.spec`, KDE/Dolphin `.desktop` files, `libpdfium.so` fetcher, and `.rpm`, `.deb`, `.tar.xz` build scripts.
 
